@@ -1,0 +1,56 @@
+#include "Eclipse.hpp"
+
+#include "Config.hpp"
+#include "Game.hpp"
+#include "ui/MapPopup.hpp"
+#include "ui/TabletPopup.hpp"
+
+#include <Geode/Geode.hpp>
+#include <Geode/ui/GeodeUI.hpp>
+
+// The Eclipse API is header-only and talks to Eclipse through events, so it is safe to
+// include even when Eclipse is not installed. The header comes with the dependency.
+#if __has_include(<eclipse.eclipse-menu/include/eclipse.hpp>)
+#include <eclipse.eclipse-menu/include/eclipse.hpp>
+#define MC_HAS_ECLIPSE 1
+#endif
+
+using namespace geode::prelude;
+
+namespace mcmod {
+
+void setupEclipse() {
+#ifdef MC_HAS_ECLIPSE
+    if (!Loader::get()->isModLoaded("eclipse.eclipse-menu")) return;
+
+    auto tab = eclipse::MenuTab::find("Macro Circles");
+    tab.addButton("Map", [] {
+        if (auto popup = MapPopup::create()) popup->show();
+    }).setDescription("Load a macro and frame windows, set the layout difficulty.");
+
+    for (char const* key : {"macro-plays", "aim-gate", "no-fail"}) {
+        if (auto setting = Mod::get()->getSetting(key)) tab.addModSettingToggle(setting);
+    }
+
+    auto layout = tab.addInputFloat("macro-circles.layout", "Layout difficulty", [](float value) {
+        setLayoutDifficulty(value);
+    });
+    layout.setMinValue(0.f).setMaxValue(10.f).setFormat("%.1f");
+    layout.setDescription("0: close and smooth. 10: wide jumps and sharp angles.");
+    eclipse::config::set<float>("macro-circles.layout", static_cast<float>(config().gen.layoutDifficulty));
+    listenForSettingChanges<double>("layout-difficulty", [](double value) {
+        eclipse::config::set<float>("macro-circles.layout", static_cast<float>(value));
+    });
+
+#ifdef GEODE_IS_DESKTOP
+    tab.addButton("Tablet area", [] {
+        if (auto popup = TabletPopup::create()) popup->show();
+    });
+#endif
+    tab.addButton("Keys and settings", [] {
+        openSettingsPopup(Mod::get(), false);
+    });
+#endif
+}
+
+} // namespace mcmod

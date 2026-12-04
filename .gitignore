@@ -1,0 +1,7 @@
+build/
+build-*/
+previews/*.mp4
+*.geode
+.vscode/
+.cache/
+__pycache__/
