@@ -120,6 +120,7 @@ struct CorridorGame : ProbeGame {
     std::function<Mode(int64_t)> modeAt = [](int64_t) { return Mode::Wave; };
     std::function<double(int64_t)> margin = [](int64_t) { return 1e9; };
     double floor = -1e18;         // the player slides along it (like a wave on a block)
+    std::function<bool(int64_t, double)> spike;   // (frame, y off the macro's path): dies there
     std::vector<double> path;     // the macro's own y on each frame
     int64_t endFrame = 1 << 30;
     bool heldSaves = true;
@@ -168,6 +169,7 @@ struct CorridorGame : ProbeGame {
         if (!path.empty()) {
             size_t const i = std::min(static_cast<size_t>(s.frame), path.size() - 1);
             if (std::abs(s.y - path[i]) > margin(s.frame)) s.dead = true;
+            if (spike && spike(s.frame, s.y - path[i])) s.dead = true;
         }
         return true;
     }
@@ -1256,6 +1258,26 @@ int main() {
         CHECK(b.stats().driftChecks > 0 && b.stats().driftDeaths > 0 && a.stats().driftChecks == 0);
         std::printf("    followed on: %zu checks, %zu died later, %lld steps (%lld without)\n", b.stats().driftChecks,
             b.stats().driftDeaths, static_cast<long long>(b.stepsUsed()), static_cast<long long>(a.stepsUsed()));
+    });
+
+    test("window probe: a later death that only one offset runs into still ends the window", [&] {
+        // a spike at frame 700 that only a run 4 units off hits: the click 2 frames off dies there,
+        // 1 and 3 frames off go past it. The window ends at 1, not wherever the widest one dies
+        CorridorGame g;
+        g.margin = [](int64_t) { return 9.0; };
+        g.spike = [](int64_t f, double off) { return f >= 700 && f < 704 && std::abs(std::abs(off) - 4.0) < 0.5; };
+        g.trace(wave, 1400);
+        ProbeSettings st;
+        st.refine = false;
+        WindowProbe probe(wave, st);
+        while (!probe.run(g, 1000000)) {}
+        CHECK(probe.error().empty());
+        auto const r = probe.result();
+        auto const* e = entryAt(r, 100, true);
+        CHECK(e);
+        if (!e) return;
+        CHECK(e->early == 1 && e->late == 1);
+        CHECK(probe.stats().driftDeaths > 0);
     });
 
     test("window probe: spam the run doesn't need is left out, spam that matters stays", [&] {

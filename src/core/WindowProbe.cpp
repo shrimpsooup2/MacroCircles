@@ -1311,88 +1311,106 @@ WindowProbe::Plan WindowProbe::plan() {
                 }
             }
 
-            // ---- runs that stay out of line can die later on: follow the widest one further. If it
-            // survives (or comes back in line), the narrower ones are taken to as well; if not, find
-            // the widest that does (halving). Plain tries end the plain window there; realign entries
-            // that die further on are dropped (the plain run is what's left at those offsets).
+            // ---- runs that stay out of line can die later on, so each one is followed further, narrowest
+            // first. Which ones die isn't in order (a ship 2 frames off can hit a spike that 1 and 3 miss),
+            // so they are all checked up to the first that dies: the plain window ends before it. Realign
+            // entries that die further on are dropped (the plain run is what's left at that offset).
+            auto driftReplay = [&](Side::Drift const& dr) {
+                Replay p;
+                p.load = baseSlot;
+                p.loadFrame = saveFrame;
+                p.moves = dr.moves;
+                p.ref = ref;
+                if (ref) p.convergeFrom = dr.convergeFrom;
+                p.stopAt = t.driftEnd;
+                ++m_stats.driftChecks;
+                return p;
+            };
+            // a death is the click's doing only if the save plays the macro's run that far
+            auto loadCheck = [&](int64_t upTo) {
+                Replay c;
+                c.load = baseSlot;
+                c.loadFrame = saveFrame;
+                c.ref = ref;
+                c.verifyUntil = upTo;
+                c.stopAt = upTo;
+                return c;
+            };
+            auto loadWasOff = [&]() {
+                ++m_stats.lateMismatches;
+                if (verifiedOnce) {
+                    --m_stats.exactLoads;
+                    if (held) --m_heldExact;
+                }
+                noteLoad(held, false);
+                mismatch = true;
+            };
             for (Side* sd : {&early, &late}) {
                 if (mismatch || t.driftEnd <= t.end) break;
                 int const sign = sd == &early ? -1 : 1;
-                for (int kind = 0; kind < 2 && !mismatch; ++kind) {
-                    auto const& ds = kind == 0 ? sd->plainDrifts : sd->entryDrifts;
-                    int const limit = kind == 0 ? sd->plain : sd->realign;
-                    long n = 0;
-                    while (n < static_cast<long>(ds.size()) && ds[static_cast<size_t>(n)].a <= limit) ++n;
-                    long lo = -1, hi = n;   // ds[lo] survives, ds[hi] dies (virtual ends)
-                    long at = n - 1;
-                    while (at > lo && at < hi) {
-                        auto const& dr = ds[static_cast<size_t>(at)];
-                        Replay p;
-                        p.load = baseSlot;
-                        p.loadFrame = saveFrame;
-                        p.moves = dr.moves;
-                        p.ref = ref;
-                        if (ref) p.convergeFrom = dr.convergeFrom;
-                        p.stopAt = t.driftEnd;
-                        int64_t const driftFrom = m_steps;
-                        ++m_stats.driftChecks;
-                        auto res = co_await replay(std::move(p));
-                        m_stats.driftSteps += m_steps - driftFrom;
+                // plain: up to the first that dies
+                for (auto const& dr : sd->plainDrifts) {
+                    if (dr.a > sd->plain) break;
+                    int64_t const from = m_steps;
+                    auto res = co_await replay(driftReplay(dr));
+                    m_stats.driftSteps += m_steps - from;
+                    if (res.outcome == Outcome::Fault) co_return;
+                    if (res.outcome != Outcome::Died) continue;
+                    if (mode == 0 && res.frame > checkedUntil) {
+                        int64_t const checkFrom = m_steps;
+                        auto cr = co_await replay(loadCheck(res.frame));
+                        m_stats.checkSteps += m_steps - checkFrom;
+                        if (cr.outcome == Outcome::Fault) co_return;
+                        if (cr.outcome == Outcome::Mismatch || cr.outcome == Outcome::Died) {
+                            loadWasOff();
+                            break;
+                        }
+                        checkedUntil = res.frame;
+                    }
+                    ++m_stats.driftDeaths;
+                    sd->plain = dr.a - 1;
+                    break;
+                }
+                if (mismatch) break;
+                // with the next inputs moved: each offset survives as it is, comes back in line, or has a
+                // realign entry that lives on
+                int r = 0;
+                for (int b = 1; b <= sd->realign && !mismatch; ++b) {
+                    bool good = b <= sd->plain || std::find(sd->inLineAt.begin(), sd->inLineAt.end(), b) != sd->inLineAt.end();
+                    auto const entryAt = [&]() {
+                        return std::find_if(t.realign.begin(), t.realign.end(), [&](RealignEntry const& e) { return e.offset == sign * b; });
+                    };
+                    auto dr = std::find_if(sd->entryDrifts.begin(), sd->entryDrifts.end(), [&](Side::Drift const& x) { return x.a == b; });
+                    if (entryAt() != t.realign.end() && dr != sd->entryDrifts.end()) {
+                        int64_t const from = m_steps;
+                        auto res = co_await replay(driftReplay(*dr));
+                        m_stats.driftSteps += m_steps - from;
                         if (res.outcome == Outcome::Fault) co_return;
-                        bool const died = res.outcome == Outcome::Died;
-                        // the death is the click's doing only if the save plays the macro's run that far
+                        bool died = res.outcome == Outcome::Died;
                         if (died && mode == 0 && res.frame > checkedUntil) {
-                            Replay c;
-                            c.load = baseSlot;
-                            c.loadFrame = saveFrame;
-                            c.ref = ref;
-                            c.verifyUntil = res.frame;
-                            c.stopAt = res.frame;
                             int64_t const checkFrom = m_steps;
-                            auto cr = co_await replay(std::move(c));
+                            auto cr = co_await replay(loadCheck(res.frame));
                             m_stats.checkSteps += m_steps - checkFrom;
                             if (cr.outcome == Outcome::Fault) co_return;
                             if (cr.outcome == Outcome::Mismatch || cr.outcome == Outcome::Died) {
-                                ++m_stats.lateMismatches;
-                                if (verifiedOnce) {
-                                    --m_stats.exactLoads;
-                                    if (held) --m_heldExact;
-                                }
-                                noteLoad(held, false);
-                                mismatch = true;
+                                loadWasOff();
                                 break;
                             }
                             checkedUntil = res.frame;
                         }
                         if (died) {
                             ++m_stats.driftDeaths;
-                            hi = at;
+                            t.realign.erase(entryAt());
                         } else {
-                            lo = at;
+                            good = true;
                         }
-                        at = (lo + hi) / 2;
-                        if (at == lo) break;
+                    } else if (entryAt() != t.realign.end()) {
+                        good = true;   // exact: back in line
                     }
-                    if (mismatch || hi >= n) continue;
-                    int const keep = ds[static_cast<size_t>(hi)].a - 1;
-                    if (kind == 0) {
-                        sd->plain = std::min(sd->plain, keep);
-                    } else {
-                        std::erase_if(t.realign, [&](RealignEntry const& e) { return !e.exact && e.offset * sign > keep; });
-                    }
-                }
-                if (mismatch) break;
-                // the window with the next inputs moved: every offset up to it survives as it is,
-                // comes back in line, or has a realign entry left
-                int r = 0;
-                while (r < sd->realign) {
-                    int const b = r + 1;
-                    bool const good = b <= sd->plain ||
-                        std::find(sd->inLineAt.begin(), sd->inLineAt.end(), b) != sd->inLineAt.end() ||
-                        std::any_of(t.realign.begin(), t.realign.end(), [&](RealignEntry const& e) { return e.offset == sign * b; });
                     if (!good) break;
                     r = b;
                 }
+                if (mismatch) break;
                 sd->realign = r;
                 std::erase_if(t.realign, [&](RealignEntry const& e) { return e.offset * sign > r; });
             }
