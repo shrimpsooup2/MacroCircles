@@ -15,6 +15,7 @@
 #include <gdr/gdr.hpp>
 #endif
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
