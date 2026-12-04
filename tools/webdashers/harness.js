@@ -73,6 +73,17 @@ window.H = (() => {
   }
   function apply(o, p) { if (!o) return; for (const k in p) { const v = p[k]; o[k] = Array.isArray(v) ? v.slice() : v; } }
   H.full = true;
+  // objects a run changes (orbs, pads, portals, coins: everything that isn't scenery). A checkpoint load
+  // marks them all unused again, so one the player is still touching would go off a second time.
+  const SCENERY = new Set(['deco', 'solid', 'hazard', 'slope', 'soliddeco']);
+  const stateful = () => {
+    const L = sc()._level;
+    if (H._statefulFor !== L) {
+      H._statefulFor = L;
+      H._stateful = (L.objects || []).filter(o => o && !SCENERY.has(o.type));
+    }
+    return H._stateful;
+  };
   H.makeSave = () => {
     const s = sc(), pm = s._practicedMode, was = pm.practiceMode;
     pm.practiceMode = true;
@@ -85,6 +96,7 @@ window.H = (() => {
       st: H.full ? { p: prims(s._state), q: prims(s._state2), a: prims(s._player), b: prims(s._player2), speed: playerSpeedValue(),
         // object references the checkpoint drops (the block landed on last: x snaps to it)
         refs: [s._player._lastLandObject, s._player2 && s._player2._lastLandObject],
+        used: stateful().filter(o => o.activated).map(o => [o, o._activatedByPlayer ? { ...o._activatedByPlayer } : null]),
         keys: [Object.keys(s._state), Object.keys(s._state2)] } : null };
   };
   H.applySave = sl => {
@@ -97,6 +109,10 @@ window.H = (() => {
       apply(s._state, sl.st.p); apply(s._state2, sl.st.q); apply(s._player, sl.st.a); apply(s._player2, sl.st.b);
       s._player._lastLandObject = sl.st.refs[0];
       if (s._player2) s._player2._lastLandObject = sl.st.refs[1];
+      for (const [o, by] of sl.st.used || []) {
+        o.activated = true;
+        if (by) o._activatedByPlayer = { ...by };
+      }
       // fields the respawn adds that weren't there
       [s._state, s._state2].forEach((o, i) => { const had = new Set(sl.st.keys[i]); for (const k of Object.keys(o)) if (!had.has(k) && isPrim(o[k])) delete o[k]; });
     }

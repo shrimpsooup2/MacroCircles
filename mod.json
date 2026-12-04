@@ -292,6 +292,12 @@
             "name": "Hit error bar",
             "default": false
         },
+        "show-timing-bar": {
+            "type": "bool",
+            "name": "Timing bar",
+            "description": "A bar on the left where each note's hit window scrolls down to a line that marks now. The block is as tall as the window: a frame-perfect click is a thin sliver, a lenient one a tall block. The GD frames you have are written beside the next note, and each press leaves a tick where it landed.",
+            "default": true
+        },
         "cursor-trail": {
             "type": "bool",
             "name": "Cursor trail",

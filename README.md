@@ -87,6 +87,8 @@ Before measuring:
 
 Flat circles with a white edge, approach rings, a thin progress line, combo at the bottom left and accuracy at the top right. 300s show nothing; 100 and 50 show a small coloured dot; a miss shows a red X. The key overlay and hit error bar are off by default. *Dim the level* darkens the game under the circles.
 
+**Timing bar.** A bar on the left shows how tight each click is. A line across its middle is now. Each note's hit window scrolls down to that line as a block, and the block is as tall as the window: a frame-perfect click is a thin sliver, a lenient one a tall block. The early side (the bottom, which reaches the line first) and the late side each get their own size, so a click that can be 5 frames late but only 1 early looks that way. The next note shows its 300, 100 and 50 zones, from bright to faint; later notes show a faint 300 zone. Beside the next note are the GD frames you have (`1f` for frame-perfect, `-2 +5f`, `+-3f`, or `~4f` where the window was estimated), and each press leaves a tick on its note where it landed. The scale is the same on every map (0.16 s each side of the line), so a thin block always means a tight click. It can be turned off under *Timing bar*.
+
 ## Files
 
 - **Macros:** GDR2 (Eclipse, xdBot, Mega Hack, …), GDR v1 JSON / MessagePack, xdBot JSON, Mega Hack JSON, TASBot JSON, zBot `.zbf`, plain text.
@@ -121,7 +123,7 @@ Core tests (map generator, judge, macro and window parsers, tablet maths) build 
 ## Status
 
 - The core is unit tested (520 checks, under ASan and UBSan).
-- The window search was checked against brute force on a browser port of GD's physics (web-dashers, Stereo Madness, 268 inputs): every sampled click moved ±1…16 frames and replayed from a restart to the macro's end. See `tools/webdashers/README.md` for the numbers.
+- The window search was checked against brute force on a browser port of GD's physics (web-dashers, Stereo Madness, 268 inputs): every sampled click moved ±1…16 frames and replayed from a restart to the macro's end. The measured windows match on 57 of 60 sides, every ship window included, and all 66 realign entries survive. The 3 that differ die 14 s later from a drift that GD doesn't have. See `tools/webdashers/README.md`.
 - The mod compiles for Android64 against Geode 6.1.0 and the 2.2091 bindings, and CI builds every platform. It has **not** been run inside the game yet, so expect to tune things: hook timing, overlay position under unusual camera effects, and tablet edge cases. Measuring checks itself as it goes: it stops with a message if GD doesn't step one frame per update, if inputs don't go in, or if a save loads on the wrong frame. It logs how far GD's own checkpoint was off for the first loads.
 
 ## Geode Index

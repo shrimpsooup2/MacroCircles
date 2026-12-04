@@ -1023,6 +1023,8 @@ int main(int argc, char** argv) {
         j.raw(",\"repeats\":"); j.num(o.repeats);
         j.raw(",\"x\":"); j.num(o.pos.x); j.raw(",\"y\":"); j.num(o.pos.y);
         j.raw(",\"w300\":"); j.num(o.w300); j.raw(",\"w100\":"); j.num(o.w100); j.raw(",\"w50\":"); j.num(o.w50);
+        j.raw(",\"w300l\":"); j.num(o.w300Late); j.raw(",\"w100l\":"); j.num(o.w100Late); j.raw(",\"w50l\":"); j.num(o.w50Late);
+        j.raw(",\"ef\":"); j.num(o.earlyFrames); j.raw(",\"lf\":"); j.num(o.lateFrames); j.raw(",\"wfps\":"); j.num(o.windowFps);
         j.raw(",\"fw\":"); j.num(o.frameWindow);
         j.raw(",\"src\":"); j.num(static_cast<int>(o.windowSource));
         j.raw(",\"nc\":"); j.raw(o.newCombo ? "true" : "false");

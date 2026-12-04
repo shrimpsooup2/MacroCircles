@@ -124,6 +124,12 @@ bool Overlay::init() {
     m_resultLine->setScale(0.4f);
     m_resultLine->setVisible(false);
     this->addChild(m_resultLine, 5);
+
+    m_barLabel = CCLabelBMFont::create("", "bigFont.fnt");
+    m_barLabel->setAnchorPoint({0.f, 0.5f});
+    m_barLabel->setScale(0.26f);
+    m_barLabel->setOpacity(210);
+    this->addChild(m_barLabel, 4);
     return true;
 }
 
@@ -139,6 +145,7 @@ CCLabelBMFont* Overlay::number(size_t index) {
 void Overlay::onMapChanged() {
     m_fx.clear();
     m_errors.clear();
+    m_hitAt.clear();
     m_results = false;
     m_rank->setVisible(false);
     m_resultLine->setVisible(false);
@@ -175,11 +182,14 @@ void Overlay::refresh() {
     if (!game.hasMap()) {
         m_combo->setString("");
         m_accuracy->setString("");
+        m_barLabel->setString("");
         return;
     }
 
     for (auto const& e : game.takeEvents()) {
         auto const& obj = game.map().objects[e.object];
+        // the press: a circle's only event, a hold's or slider's first
+        if (e.judgement != mc::Judgement::Miss && (obj.isLong() ? e.sliderHead : true)) m_hitAt[e.object] = e.offset;
         if (e.sliderHead) continue;
         m_fx.push_back({e.pos, e.judgement, realNow, obj.comboColor, e.judgement != mc::Judgement::Miss});
         if (e.judgement != mc::Judgement::Miss) m_errors.push_back({e.offset, realNow, e.judgement});
@@ -196,6 +206,8 @@ void Overlay::refresh() {
     }
     if (cfg.showKeys) drawKeys();
     if (cfg.showErrorMeter) drawErrorMeter(realNow);
+    if (cfg.showTimingBar) drawTimingBar(t);
+    else m_barLabel->setString("");
 #ifndef GEODE_IS_MOBILE
     drawCursor(realNow);
 #endif
@@ -392,6 +404,80 @@ void Overlay::drawErrorMeter(double realNow) {
         float fade = 1.f - static_cast<float>((realNow - e.time) / 3.0);
         float x = px(e.offset);
         m_top->drawSegment({x, y - 4.f}, {x, y + 4.f}, 0.7f, alpha(judgementColor(e.judgement), fade));
+    }
+}
+
+void Overlay::drawTimingBar(double t) {
+    auto& game = Game::get();
+    auto const& map = game.map();
+    auto const& session = game.session();
+    auto const& objs = map.objects;
+    m_barLabel->setString("");
+    if (objs.empty()) return;
+    auto win = this->getContentSize();
+    // a fixed scale for every map: the widest window there is (max300 * 2.5) about fills it
+    double const span = 0.16;                   // seconds shown on each side of the now line
+    float const half = std::min(110.f, win.height * 0.34f);
+    float const k = half / static_cast<float>(span);
+    float const x = 12.f, w = 10.f;
+    float const cy = win.height / 2.f;
+    float const top = cy + half, bottom = cy - half;
+    m_top->drawRect({x - w / 2.f, bottom}, {x + w / 2.f, top}, {0.f, 0.f, 0.f, 0.35f}, 0.6f, white(0.22f));
+
+    // time runs down: a note's block sits above the line until it's due, and its early side (the
+    // bottom) reaches the line first. A press `offset` seconds off lands `offset * k` from its middle.
+    auto zone = [&](float lo, float hi, ccColor4F c) {
+        lo = std::max(lo, bottom);
+        hi = std::min(hi, top);
+        if (hi > lo) m_top->drawRect({x - w / 2.f + 1.f, lo}, {x + w / 2.f - 1.f, hi}, c, 0.f, kClear);
+    };
+    // the next note to hit gets its full 300 / 100 / 50 zones; later ones only a faint 300 zone and
+    // pressed ones only their middle and the tick (in bot spam the windows overlap a lot)
+    auto from = std::lower_bound(objs.begin(), objs.end(), t - span - 1.0,
+        [](mc::HitObject const& o, double v) { return o.time < v; });
+    size_t const first = static_cast<size_t>(from - objs.begin());
+    size_t next = SIZE_MAX;
+    for (size_t i = first; i < objs.size() && objs[i].time <= t + span + 1.0; ++i) {
+        if (session.runtime(i).state == mc::ObjectState::Pending) { next = i; break; }
+    }
+    auto draw = [&](size_t i) {
+        auto const& o = objs[i];
+        bool const pressed = session.runtime(i).state != mc::ObjectState::Pending;
+        float const c = cy + static_cast<float>(session.timeOf(i) - t) * k;
+        if (c - o.w50 * k > top || c + o.lateLimit() * k < bottom) return;
+        if (i == next) {
+            zone(c - static_cast<float>(o.w50) * k, c + static_cast<float>(o.hit50(1.0)) * k, white(0.18f));
+            zone(c - static_cast<float>(o.w100) * k, c + static_cast<float>(o.hit100(1.0)) * k, white(0.34f));
+            zone(c - static_cast<float>(o.w300) * k, c + static_cast<float>(o.hit300(1.0)) * k, white(0.6f));
+        } else if (!pressed) {
+            zone(c - static_cast<float>(o.w300) * k, c + static_cast<float>(o.hit300(1.0)) * k, white(0.14f));
+        }
+        if (c >= bottom && c <= top) m_top->drawSegment({x - w / 2.f + 1.f, c}, {x + w / 2.f - 1.f, c}, 0.35f, white(pressed ? 0.35f : 0.9f));
+        if (auto it = m_hitAt.find(i); it != m_hitAt.end()) {
+            float const y = c + static_cast<float>(it->second) * k;
+            if (y >= bottom && y <= top) m_top->drawSegment({x - w / 2.f - 2.5f, y}, {x + w / 2.f + 2.5f, y}, 0.7f, white(0.95f));
+        }
+    };
+    for (size_t i = first; i < objs.size() && objs[i].time <= t + span + 1.0; ++i) {
+        if (i != next) draw(i);
+    }
+    if (next != SIZE_MAX) draw(next);   // on top
+    m_top->drawSegment({x - w / 2.f - 4.f, cy}, {x + w / 2.f + 4.f, cy}, 0.8f, white(0.95f));
+
+    // the next note's window in GD frames, beside its block
+    if (next != SIZE_MAX) {
+        auto const& o = objs[next];
+        std::string text;
+        if (o.earlyFrames >= 0 && o.lateFrames >= 0) {
+            if (o.earlyFrames == 0 && o.lateFrames == 0) text = "1f";
+            else if (o.earlyFrames == o.lateFrames) text = fmt::format("+-{}f", o.earlyFrames);
+            else text = fmt::format("-{} +{}f", o.earlyFrames, o.lateFrames);
+        } else if (o.frameWindow > 0.0) {
+            text = fmt::format("~{}f", static_cast<int>(std::lround(o.frameWindow * 240.0 / o.windowFps)));
+        }
+        float const c = std::clamp(cy + static_cast<float>(session.timeOf(next) - t) * k, bottom + 4.f, top - 4.f);
+        m_barLabel->setString(text.c_str());
+        m_barLabel->setPosition({x + w / 2.f + 5.f, c});
     }
 }
 

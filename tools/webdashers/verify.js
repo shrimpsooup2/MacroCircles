@@ -1,10 +1,12 @@
-// Check the probe against brute force: node verify.js <level> <macro.json> <result.json> [clicks to sample]
+// Check the probe against brute force: node verify.js <level> <macro.json> <result.json> [clicks to sample] [enough]
 // Truth = the click (a tap with its release) moved by d frames, everything else as recorded, replayed from a
 // restart to where the macro's own run ends: does it still get there? Realign tables are replayed the same way.
+// A side the probe stopped at `enough` (12, the probe's enough=) agrees with any truth that wide or wider.
 const fs = require('fs');
 const { openLevel } = require('./common');
 (async () => {
-  const [level, macroFile, resultFile, sampleArg] = process.argv.slice(2);
+  const [level, macroFile, resultFile, sampleArg, enoughArg] = process.argv.slice(2);
+  const enough = +(enoughArg || 12);
   const res = JSON.parse(fs.readFileSync(resultFile, 'utf8'));
   // the macro as measured: without the spam the probe left out
   const dropped = new Set(res.entries.filter(e => e.dropped).map(e => e.frame + ':' + e.down));
@@ -27,7 +29,8 @@ const { openLevel } = require('./common');
   const nf = Math.min(flying.length, Math.floor(n / 2));
   for (let k = 0; k < nf; k++) pick.add(flying[Math.floor(k * flying.length / nf)]);
   for (let k = 0; pick.size < n && k < n * 4; k++) pick.add(Math.floor(k * macro.length / (n * 4)));
-  let agree = 0, cmp = 0, shiftOk = 0, shiftAll = 0;
+  let agree = 0, cmp = 0, shiftOk = 0, shiftAll = 0, sides = 0, sidesAgree = 0, wider = 0, narrower = 0;
+  const same = (p, t) => p === t || (p === enough && t >= enough);
   for (const i of [...pick].sort((a, b) => a - b)) {
     const e = byKey.get(macro[i][0] + ':' + macro[i][1]);
     const t = await page.evaluate(([m, i, e]) => H.truth(m, i, e), [macro, i, endFrame]);
@@ -38,9 +41,18 @@ const { openLevel } = require('./common');
       shiftAll++;
       if (ok) shiftOk++;
     }
-    if (e) { cmp++; if (e.early === t[0] && e.late === t[1]) agree++; }
+    if (e) {
+      cmp++;
+      if (same(e.early, t[0]) && same(e.late, t[1])) agree++;
+      for (const [p, q] of [[e.early, t[0]], [e.late, t[1]]]) {
+        sides++;
+        if (same(p, q)) sidesAgree++;
+        else if (p > q) wider++;
+        else narrower++;
+      }
+    }
     console.log(`${String(macro[i][0]).padStart(6)} ${mode(i)} ${macro[i][1] ? 'press  ' : 'release'}  probe ${e ? `${e.early}/${e.late}, moving the next ${e.earlyR}/${e.lateR}` : 'not measured'}  truth ${t[0]}/${t[1]}  ${shifts.join(' ')}`);
   }
-  console.log(`plain windows equal to brute force: ${agree} of ${cmp}; realign entries that survive: ${shiftOk} of ${shiftAll}`);
+  console.log(`plain windows equal to brute force: ${agree} of ${cmp} clicks, ${sidesAgree} of ${sides} sides (${wider} wider, ${narrower} narrower); realign entries that survive: ${shiftOk} of ${shiftAll}`);
   await browser.close();
 })();

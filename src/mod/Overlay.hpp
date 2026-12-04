@@ -2,7 +2,9 @@
 
 // The circles, drawn on top of the level. Flat and quiet on purpose: circles, approach
 // rings, hold circles with a ring that fills, a cursor, and two small numbers (combo and
-// accuracy). Optional key overlay and hit error bar.
+// accuracy). Optional key overlay and hit error bar, and a timing bar on the left: each note's
+// hit window scrolls down to a "now" line as a block as tall as the window, so a frame-perfect
+// click is a thin sliver and a lenient one a tall block.
 
 #include "../core/Judge.hpp"
 
@@ -12,6 +14,7 @@
 #include <Geode/cocos/layers_scenes_transitions_nodes/CCLayer.h>
 
 #include <deque>
+#include <unordered_map>
 #include <vector>
 
 namespace mcmod {
@@ -49,6 +52,8 @@ private:
     cocos2d::CCLabelBMFont* m_accuracy = nullptr;
     cocos2d::CCLabelBMFont* m_rank = nullptr;
     cocos2d::CCLabelBMFont* m_resultLine = nullptr;
+    cocos2d::CCLabelBMFont* m_barLabel = nullptr;
+    std::unordered_map<size_t, double> m_hitAt;   // object -> press offset (seconds), for the timing bar
 
     std::deque<HitFx> m_fx;
     std::deque<ErrorTick> m_errors;
@@ -64,6 +69,7 @@ private:
     void drawHud(double t);
     void drawKeys();
     void drawErrorMeter(double realNow);
+    void drawTimingBar(double t);
     void updateResults(double realNow);
 };
 

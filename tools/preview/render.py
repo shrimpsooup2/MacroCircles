@@ -91,6 +91,15 @@ class Scene:
             else:
                 self.final[e["obj"]] = e
         self.final_stats = play["final"]
+        # where each note was pressed (a circle's only event, a hold's or slider's first), for the timing bar
+        self.hit_at = {}
+        for e in self.events:
+            o = self.objs[e["obj"]]
+            if e["j"] == 4 or "off" not in e:
+                continue
+            if (o["hold"] or o["slider"]) and not e["head"]:
+                continue
+            self.hit_at.setdefault(e["obj"], (e["t"], e["off"]))
 
         # presses / releases of the simulated player
         self.presses = {}
@@ -113,6 +122,7 @@ class Scene:
         self.caption = getattr(args, "caption", "") or ""
         self.dim = getattr(args, "dim", 0.35)
         self.has_bg = bool(getattr(args, "background", ""))
+        self.timing_bar = not getattr(args, "no_timing_bar", False)
 
     # ---------------------------------------------------------------- helpers
 
@@ -200,6 +210,8 @@ class Scene:
         self.draw_effects(canvas, t)
         self.draw_cursor(canvas, t)
         self.draw_hud(canvas, t)
+        if getattr(self, "timing_bar", True):
+            self.draw_timing_bar(canvas, t)
         self.draw_caption(canvas, vt)
         self.draw_results(canvas, t)
 
@@ -381,6 +393,78 @@ class Scene:
             frac = clamp01((t - self.first_t) / max(1e-6, self.last_t - self.first_t))
             c.drawRect(skia.Rect(0, 0, W * frac, max(2, H * 0.004)), skia.Paint(Color=rgba((255, 255, 255), 0.35)))
 
+    def draw_timing_bar(self, c, t):
+        """Mirrors Overlay::drawTimingBar: each note's hit window scrolls down to the now line as a
+        block as tall as the window (300 / 100 / 50 zones, each side its own size); a press leaves a tick."""
+        H = self.H
+        u = H / 320.0                      # the mod's units (points on a 320-high screen)
+        span = 0.16
+        half = min(110 * u, 0.34 * H)
+        k = half / span
+        x, w = 12 * u, 10 * u
+        cy = H / 2
+        top, bottom = cy - half, cy + half
+        c.drawRect(skia.Rect(x - w / 2, top, x + w / 2, bottom), skia.Paint(Color=rgba((0, 0, 0), 0.35)))
+        c.drawRect(skia.Rect(x - w / 2, top, x + w / 2, bottom),
+                   skia.Paint(AntiAlias=True, Style=skia.Paint.kStroke_Style, StrokeWidth=0.6 * u, Color=rgba((255, 255, 255), 0.22)))
+
+        def zone(y0, y1, a):
+            y0, y1 = max(y0, top), min(y1, bottom)
+            if y1 > y0:
+                c.drawRect(skia.Rect(x - w / 2 + u, y0, x + w / 2 - u, y1), skia.Paint(Color=rgba((255, 255, 255), a)))
+
+        def line(y, x0, x1, width, a):
+            if top <= y <= bottom:
+                c.drawRect(skia.Rect(x0, y - width / 2, x1, y + width / 2), skia.Paint(AntiAlias=True, Color=rgba((255, 255, 255), a)))
+
+        # the next note gets its full 300 / 100 / 50 zones, later ones a faint 300 zone, pressed ones
+        # only their middle and the tick (in bot spam the windows overlap a lot)
+        lo = bisect.bisect_left(self.starts, t - span - 1.0)
+        hi = bisect.bisect_right(self.starts, t + span + 1.0)
+
+        def pressed(i):
+            h = self.head.get(i) or self.final.get(i)
+            return h is not None and t >= h["t"]
+
+        nxt = next((i for i in range(lo, hi) if not pressed(i)), None)
+
+        def draw(i):
+            o = self.objs[i]
+            p = pressed(i)
+            cc = cy - (o["t"] - t) * k     # screen y grows down: due later = higher up
+            late = lambda key: o.get(key + "l") or o[key]
+            if cc + o["w50"] * k < top or cc - late("w50") * k > bottom:
+                return
+            if i == nxt:
+                for key, alpha in (("w50", 0.18), ("w100", 0.34), ("w300", 0.6)):
+                    zone(cc - late(key) * k, cc + o[key] * k, alpha)
+            elif not p:
+                zone(cc - late("w300") * k, cc + o["w300"] * k, 0.14)
+            line(cc, x - w / 2 + u, x + w / 2 - u, 0.35 * u, 0.35 if p else 0.9)
+            hit = self.hit_at.get(i)
+            if hit and t >= hit[0]:
+                line(cc - hit[1] * k, x - w / 2 - 2.5 * u, x + w / 2 + 2.5 * u, 0.7 * u, 0.95)
+
+        for i in range(lo, hi):
+            if i != nxt:
+                draw(i)
+        if nxt is not None:
+            draw(nxt)
+        line(cy, x - w / 2 - 4 * u, x + w / 2 + 4 * u, 0.8 * u, 0.95)
+
+        if nxt is not None:
+            o = self.objs[nxt]
+            ef, lf = o.get("ef", -1), o.get("lf", -1)
+            if ef >= 0 and lf >= 0:
+                text = "1f" if ef == 0 and lf == 0 else f"\u00b1{ef}f" if ef == lf else f"\u2212{ef} +{lf}f"
+            elif o.get("fw", 0) > 0:
+                text = f"~{round(o['fw'] * 240.0 / o.get('wfps', 240.0))}f"
+            else:
+                text = ""
+            if text:
+                cc = min(max(cy - (o["t"] - t) * k, top + 4 * u), bottom - 4 * u)
+                self.text(c, text, x + w / 2 + 5 * u, cc + self.H * 0.009, self.f_small, (255, 255, 255), 0.85)
+
     def draw_results(self, c, t):
         start = self.last_t + 0.6
         if t < start:
@@ -527,6 +611,7 @@ def main():
     ap.add_argument("--background", default="", help="a recording of the level to draw the overlay on")
     ap.add_argument("--dim", type=float, default=0.35, help="how much the background is darkened (the mod's default)")
     ap.add_argument("--caption", default="", help="shown at the start; | starts a new line")
+    ap.add_argument("--no-timing-bar", action="store_true", help="leave out the timing bar on the left")
     args = ap.parse_args()
     args.size = tuple(int(v) for v in args.size.split("x"))
     with open(args.preview) as f:

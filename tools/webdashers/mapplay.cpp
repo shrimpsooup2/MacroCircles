@@ -301,6 +301,8 @@ int main(int argc, char** argv) {
         j.raw(",\"slider\":").raw(o.isSlider() ? "true" : "false").raw(",\"hold\":").raw(o.isHold() ? "true" : "false");
         j.raw(",\"repeats\":").num(o.repeats).raw(",\"x\":").num(o.pos.x).raw(",\"y\":").num(o.pos.y);
         j.raw(",\"w300\":").num(o.w300).raw(",\"w100\":").num(o.w100).raw(",\"w50\":").num(o.w50);
+        j.raw(",\"w300l\":").num(o.w300Late).raw(",\"w100l\":").num(o.w100Late).raw(",\"w50l\":").num(o.w50Late);
+        j.raw(",\"ef\":").num(o.earlyFrames).raw(",\"lf\":").num(o.lateFrames).raw(",\"wfps\":").num(o.windowFps);
         j.raw(",\"fw\":").num(o.frameWindow).raw(",\"src\":").num(static_cast<int>(o.windowSource));
         j.raw(",\"nc\":").raw(o.newCombo ? "true" : "false").raw(",\"combo\":").num(o.comboNumber).raw(",\"color\":").num(o.comboColor);
         j.raw(",\"path\":[");

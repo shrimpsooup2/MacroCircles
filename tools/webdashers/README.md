@@ -2,7 +2,8 @@
 
 [web-dashers](https://web-dashers.github.io/) is a fan-made browser port of the GD web demo with the main levels. Its physics run at 240 ticks a second like GD's, it has practice checkpoints, and restarting replays exactly. That makes it a stand-in level for the window search (`src/core/WindowProbe`) outside the game. These scripts run it in headless Chromium:
 
-- `harness.js` is injected into the page. It stops Phaser's loop and steps the game one physics tick at a time with `game.headlessStep` (no rendering), feeds the jump button through `kbIsDown`, and saves and loads with the game's checkpoints. In *full* mode a save also keeps every plain field of both players and the block they last landed on, like the mod's GD driver keeps the fields GD's checkpoints leave out. In *plain* mode it uses the checkpoints alone, which lose held buttons and the landing block.
+- `harness.js` is injected into the page. It stops Phaser's loop and steps the game one physics tick at a time with `game.headlessStep` (no rendering), feeds the jump button through `kbIsDown`, and saves and loads with the game's checkpoints. In *full* mode a save also keeps every plain field of both players, the block they last landed on, and which orbs, pads and portals were already used (a checkpoint load marks them all unused, so one the player is still touching would go off again), like the mod's GD driver keeps the fields GD's checkpoints leave out. In *plain* mode it uses the checkpoints alone, which lose held buttons and the landing block.
+- `adapt.js` adapts a real GD macro (xdBot / gdr JSON with its per-frame positions) to the port. The port's physics are close to GD's but not the same, so the macro plays a while and dies. At each death it first tries the smallest fix, one of the macro's own inputs before the death moved by up to 8 frames, picking the one whose run stays closest to GD's recorded path. If none gets past, a short beam search that follows GD's path replaces that stretch. Every fix is checked with a replay from the start.
 - `bot.js` makes a macro with a beam search: per segment of N frames it keeps up to K different player states and tries each with the button held and not held.
 - `probe.js` runs the real probe (`wdprobe.cpp`, the same `WindowProbe` the mod uses) against the page, one command per game step over CDP (about 1.2 ms a step).
 - `verify.js` checks the probe against brute force: each sampled click moved by every offset and replayed from a restart to the end of the macro's run, and every realign entry replayed the same way.
@@ -47,3 +48,9 @@ python3 ../preview/render.py play.json StereoMadness.mp3 out.mp4 --background ga
 ```
 
 Needs Node with `playwright` and its Chromium, ffmpeg, and for the overlay Python with `skia-python` and `numpy`.
+
+## Results
+
+Stereo Madness, a macro from `bot.js` (268 inputs; the probe left out 18 spam inputs the run doesn't need, so 250 were measured): 1650 s, 2.49 M steps, every load exact. 2851 out-of-line runs were followed further and 145 of them died later.
+
+`verify.js` with 30 sampled clicks (15 in the ship): the plain window equals brute force on 27 of 30 clicks, 57 of 60 sides. All 3 that differ are wider than brute force: cube clicks whose runs die about 14 s later, because a landing in this port can shift x for good, which is past the probe's 4 s follow-through. That doesn't happen in GD, where x doesn't depend on the clicks. Every ship window was exact. All 66 realign entries checked survive to the end of the macro. Before out-of-line runs were checked narrowest first, 13 of 24 clicks agreed. Which ship offsets die later isn't in order (2 frames off can hit a spike that 1 and 3 miss), and checking the widest first missed those.

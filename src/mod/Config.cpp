@@ -84,6 +84,7 @@ void reloadConfig() {
     c.showHud = setting<bool>("show-hud");
     c.showKeys = setting<bool>("show-keys");
     c.showErrorMeter = setting<bool>("show-error-meter");
+    c.showTimingBar = setting<bool>("show-timing-bar");
     c.cursorTrail = setting<bool>("cursor-trail");
 
     g_config = c;

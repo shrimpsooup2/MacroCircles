@@ -33,6 +33,7 @@ struct Config {
     bool showHud = true;
     bool showKeys = false;
     bool showErrorMeter = false;
+    bool showTimingBar = true;
     bool cursorTrail = true;
 
     mc::JudgeSettings judge() const;
