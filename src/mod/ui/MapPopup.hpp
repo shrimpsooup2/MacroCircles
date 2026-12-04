@@ -28,6 +28,7 @@ protected:
     void onLoadMacro(cocos2d::CCObject*);
     void onLoadWindows(cocos2d::CCObject*);
     void onClearWindows(cocos2d::CCObject*);
+    void onMeasure(cocos2d::CCObject*);
     void onTablet(cocos2d::CCObject*);
     void onSettings(cocos2d::CCObject*);
     void refreshLabels();

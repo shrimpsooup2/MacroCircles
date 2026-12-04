@@ -2,6 +2,7 @@
 
 #include "../Config.hpp"
 #include "../Game.hpp"
+#include "../Measure.hpp"
 #include "TabletPopup.hpp"
 
 #include <Geode/Geode.hpp>
@@ -9,6 +10,7 @@
 #include <Geode/binding/CCMenuItemSpriteExtra.hpp>
 #include <Geode/binding/FLAlertLayer.hpp>
 #include <Geode/ui/GeodeUI.hpp>
+#include <Geode/ui/Popup.hpp>
 #include <Geode/utils/async.hpp>
 #include <Geode/utils/file.hpp>
 
@@ -73,13 +75,17 @@ bool MapPopup::initPopup() {
     m_mainLayer->addChild(smallLabel("Windows", 0.35f, {18.f, 112.f}));
     m_windowsLabel = smallLabel("", 0.3f, {80.f, 112.f});
     m_mainLayer->addChild(m_windowsLabel);
-    auto loadWindows = textButton("Load", this, menu_selector(MapPopup::onLoadWindows));
-    loadWindows->setPosition({size.width - 38.f, 112.f});
+    auto loadWindows = textButton("Load", this, menu_selector(MapPopup::onLoadWindows), 0.5f);
+    loadWindows->setPosition({size.width - 36.f, 112.f});
     menu->addChild(loadWindows);
+    // or find them in the level: replay the macro with each click moved until it dies
+    auto measure = textButton("Measure", this, menu_selector(MapPopup::onMeasure), 0.5f);
+    measure->setPosition({size.width - 96.f, 112.f});
+    menu->addChild(measure);
     auto clearSprite = CCSprite::createWithSpriteFrameName("GJ_deleteIcon_001.png");
-    clearSprite->setScale(0.5f);
+    clearSprite->setScale(0.45f);
     auto clearWindows = CCMenuItemSpriteExtra::create(clearSprite, this, menu_selector(MapPopup::onClearWindows));
-    clearWindows->setPosition({size.width - 76.f, 112.f});
+    clearWindows->setPosition({size.width - 146.f, 112.f});
     menu->addChild(clearWindows);
 
     // layout difficulty: slider + number field, linked both ways
@@ -131,7 +137,7 @@ void MapPopup::refreshLabels() {
     auto& game = Game::get();
     fitLabel(m_macroLabel, game.hasMacro() ? game.macroName() : std::string("none"), 130.f, 0.3f);
     m_macroLabel->setColor(game.hasMacro() ? ccColor3B{255, 255, 255} : ccColor3B{150, 150, 150});
-    fitLabel(m_windowsLabel, game.windowsName().empty() ? std::string("from clicks") : game.windowsName(), 100.f, 0.3f);
+    fitLabel(m_windowsLabel, game.windowsName().empty() ? std::string("from clicks") : game.windowsName(), 62.f, 0.3f);
     m_windowsLabel->setColor(game.windowsName().empty() ? ccColor3B{150, 150, 150} : ccColor3B{255, 255, 255});
 
     std::string info;
@@ -165,8 +171,20 @@ void MapPopup::onLoadMacro(CCObject*) {
     async::spawn(file::pick(file::PickMode::OpenFile, options), [self](Result<std::optional<asp::fs::Path>> result) {
         if (!result.isOk() || !result.unwrap().has_value()) return;
         std::string error;
-        if (!Game::get().loadMacro(result.unwrap()->string(), error)) {
+        auto& game = Game::get();
+        if (!game.loadMacro(result.unwrap()->string(), error)) {
             FLAlertLayer::create("Macro", fmt::format("Couldn't load it: {}", error), "OK")->show();
+        } else if (game.windowsName().empty() && Measurer::get().blocker().empty()) {
+            // no windows for this macro yet: offer to find them now
+            createQuickPopup("Frame windows",
+                "Measure how many frames each click of this macro has? The level replays it behind a "
+                "cover; long levels take a few minutes. Without it the windows are guessed from the clicks.",
+                "Later", "Measure", 340.f, [self](FLAlertLayer*, bool measure) {
+                    if (!measure) return;
+                    if (self->getParent()) self->onClose(nullptr);
+                    std::string error;
+                    if (!Measurer::get().start(error)) FLAlertLayer::create("Frame windows", error, "OK")->show();
+                });
         }
         if (self->getParent()) self->refreshLabels();
     });
@@ -189,6 +207,12 @@ void MapPopup::onLoadWindows(CCObject*) {
 void MapPopup::onClearWindows(CCObject*) {
     Game::get().clearWindows();
     refreshLabels();
+}
+
+void MapPopup::onMeasure(CCObject*) {
+    // the measurement runs in the level: close this first, the prompt comes up over the pause menu
+    this->onClose(nullptr);
+    Measurer::get().prompt();
 }
 
 void MapPopup::onTablet(CCObject*) {

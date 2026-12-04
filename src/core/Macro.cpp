@@ -511,4 +511,20 @@ std::vector<uint8_t> writeGdr2(Macro const& macro, std::string const& descriptio
     return out;
 }
 
+uint64_t macroHash(Macro const& macro) {
+    uint64_t h = 14695981039346656037ull;
+    auto mix = [&](uint64_t v) {
+        for (int i = 0; i < 8; ++i) {
+            h ^= (v >> (i * 8)) & 0xff;
+            h *= 1099511628211ull;
+        }
+    };
+    mix(static_cast<uint64_t>(std::llround(macro.fps * 1000.0)));
+    for (auto const& in : macro.inputs) {
+        mix(static_cast<uint64_t>(in.frame));
+        mix(static_cast<uint64_t>(in.button) | (in.player2 ? 0x100u : 0u) | (in.down ? 0x200u : 0u));
+    }
+    return h;
+}
+
 } // namespace mc

@@ -10,6 +10,7 @@
 #include "../src/core/Json.hpp"
 #include "../src/core/Macro.hpp"
 #include "../src/core/SongAnalysis.hpp"
+#include "../src/core/WindowProbe.hpp"
 
 #ifdef MC_HAVE_GDR
 #include <gdr/gdr.hpp>
@@ -40,6 +41,57 @@ static void test(char const* name, std::function<void()> fn) {
 
 static std::span<uint8_t const> bytes(std::string const& s) {
     return {reinterpret_cast<uint8_t const*>(s.data()), s.size()};
+}
+
+// ---------------------------------------------------------------- window measuring: a fake game
+// Each press / release (in order) survives only inside its own range of frames; outside it the
+// player dies a few frames later. A missed input kills too. Saves drop held buttons on load, like
+// GD's checkpoints, so measuring from a save taken mid-hold would give wrong answers.
+struct FakeGame : ProbeGame {
+    struct State {
+        int64_t frame = 0;
+        size_t presses = 0, releases = 0;
+        bool held = false;
+        int64_t deathAt = -1;
+        bool dead = false;
+    };
+    std::vector<std::pair<int64_t, int64_t>> pressOk, releaseOk;
+    int64_t endFrame = 1 << 30;
+    State s, saved;
+    bool hasSave = false;
+    int savesWhileHeld = 0, saves = 0, loads = 0;
+
+    int64_t frame() const override { return s.frame; }
+    void judge(std::vector<std::pair<int64_t, int64_t>> const& ok, size_t index) {
+        if (index < ok.size() && (s.frame < ok[index].first || s.frame > ok[index].second) && s.deathAt < 0) s.deathAt = s.frame + 3;
+    }
+    bool step(std::span<ProbeInput const> inputs) override {
+        for (auto const& in : inputs) {
+            if (in.down && !s.held) { s.held = true; judge(pressOk, s.presses++); }
+            else if (!in.down && s.held) { s.held = false; judge(releaseOk, s.releases++); }
+        }
+        // an input that never came
+        if (s.presses < pressOk.size() && s.frame > pressOk[s.presses].second + 3) s.dead = true;
+        if (s.releases < releaseOk.size() && s.frame > releaseOk[s.releases].second + 3) s.dead = true;
+        ++s.frame;
+        if (s.deathAt >= 0 && s.frame >= s.deathAt) s.dead = true;
+        return true;
+    }
+    bool dead() const override { return s.dead; }
+    bool finished() const override { return s.frame >= endFrame; }
+    bool save() override { if (s.held) ++savesWhileHeld; saved = s; hasSave = true; ++saves; return true; }
+    bool load() override {
+        if (!hasSave) return false;
+        s = saved;
+        s.held = false;   // like GD: held buttons are not restored
+        ++loads;
+        return true;
+    }
+};
+
+static double windowAt(FrameWindowSet const& set, int64_t frame, bool down) {
+    for (auto const& e : set.entries) if (static_cast<int64_t>(e.frame) == frame && e.down == down) return e.window;
+    return -1;
 }
 
 // ---------------------------------------------------------------- GDR2 writer (spec-based)
@@ -675,6 +727,102 @@ int main() {
         CHECK_NEAR(r.x, 256 + 20 / l.fieldW * 512, 1e-3);
         Vec2 edge = mapRelative({256, 192}, -1e6, 0, s, l);
         CHECK_NEAR(edge.x, l.toPlayfield(0, 0).x, 1e-3);
+    });
+
+    test("window probe: measures press and release windows like a player would", [&] {
+        auto in = [](int64_t f, bool down) { ProbeInput p; p.frame = f; p.down = down; return p; };
+        std::vector<ProbeInput> inputs = {
+            in(100, true), in(110, false),     // tap with a short hold
+            in(200, true), in(260, false),     // frame-perfect press, a long hold
+            in(300, true), in(305, false),
+        };
+        FakeGame g;
+        g.pressOk = {{97, 103}, {200, 200}, {290, 330}};
+        g.releaseOk = {{105, 140}, {259, 261}, {300, 309}};
+        WindowProbe probe(inputs);
+        CHECK(probe.targetCount() == 6);
+        while (!probe.run(g, 1000000)) {}
+        CHECK(probe.error().empty());
+        auto set = probe.result();
+        CHECK(set.fps == 240.0 && set.entries.size() == 6);
+        CHECK_NEAR(windowAt(set, 100, true), 7, 0);    // 97..103
+        CHECK_NEAR(windowAt(set, 200, true), 1, 0);    // frame-perfect
+        CHECK_NEAR(windowAt(set, 300, true), 15, 0);   // 290..304: it can't go past its own release
+        CHECK_NEAR(windowAt(set, 110, false), 22, 0);  // 105..126
+        CHECK_NEAR(windowAt(set, 260, false), 3, 0);   // 259..261
+        CHECK_NEAR(windowAt(set, 305, false), 9, 0);   // 301 (after its press)..309
+        CHECK(g.savesWhileHeld == 0);
+        CHECK(probe.measuredCount() == 6 && probe.done());
+
+        // the same work in small slices gives the same answer
+        FakeGame g2;
+        g2.pressOk = g.pressOk;
+        g2.releaseOk = g.releaseOk;
+        WindowProbe sliced(inputs);
+        int calls = 0;
+        while (!sliced.run(g2, 7)) ++calls;
+        CHECK(calls > 50);
+        auto set2 = sliced.result();
+        bool same = set2.entries.size() == set.entries.size();
+        for (size_t i = 0; same && i < set.entries.size(); ++i) same = set.entries[i].window == set2.entries[i].window;
+        CHECK(same);
+        CHECK(sliced.stepsUsed() == probe.stepsUsed());
+    });
+
+    test("window probe: a macro that dies stops with an error, keeping what it measured", [&] {
+        auto in = [](int64_t f, bool down) { ProbeInput p; p.frame = f; p.down = down; return p; };
+        std::vector<ProbeInput> inputs = {in(100, true), in(104, false), in(200, true), in(204, false), in(300, true), in(304, false)};
+        FakeGame g;
+        g.pressOk = {{98, 102}, {205, 210}, {300, 300}};   // the second press is recorded too early
+        g.releaseOk = {{100, 120}, {200, 260}, {300, 320}};
+        ProbeSettings ps;
+        ps.releases = false;
+        WindowProbe probe(inputs, ps);
+        while (!probe.run(g, 1000000)) {}
+        CHECK(!probe.error().empty());
+        auto set = probe.result();
+        CHECK(set.entries.size() == 1);
+        CHECK_NEAR(windowAt(set, 100, true), 5, 0);     // measured up to where the macro dies
+        CHECK(probe.shortenedCount() == 1);
+    });
+
+    test("window probe: level end counts as surviving; macro frames map onto game steps", [&] {
+        auto in = [](int64_t f, bool down) { ProbeInput p; p.frame = f; p.down = down; return p; };
+        FakeGame g;
+        g.pressOk = {{50, 52}};
+        g.releaseOk = {{55, 1000}};
+        g.endFrame = 70;
+        WindowProbe probe({in(50, true), in(56, false)});
+        while (!probe.run(g, 1000000)) {}
+        CHECK(probe.error().empty());
+        CHECK_NEAR(windowAt(probe.result(), 50, true), 3, 0);
+        CHECK_NEAR(windowAt(probe.result(), 56, false), 18, 0);  // 55..72: tried up to +16, never dies
+
+        // inputs in the first frames have no room for a save before them
+        FakeGame g3;
+        g3.pressOk = {{0, 5}, {38, 42}};
+        g3.releaseOk = {{1, 10}, {45, 60}};
+        WindowProbe early({in(1, true), in(3, false), in(40, true), in(50, false)});
+        while (!early.run(g3, 1000000)) {}
+        CHECK(early.error().empty());
+        CHECK(windowAt(early.result(), 1, true) < 0);
+        CHECK(windowAt(early.result(), 3, false) < 0);
+        CHECK_NEAR(windowAt(early.result(), 40, true), 5, 0);
+
+        Macro m;
+        m.fps = 360;
+        m.inputs = {{360, 1, false, true}, {361, 1, false, false}, {362, 1, true, true}};
+        auto pi = probeInputs(m);
+        CHECK(pi.size() == 3 && pi[0].frame == 240 && pi[1].frame == 241 && pi[2].frame == 242 && pi[2].player2);
+
+        // measured windows are cached per macro
+        Macro m2 = m;
+        CHECK(macroHash(m) == macroHash(m2));
+        m2.inputs[1].frame += 1;
+        CHECK(macroHash(m) != macroHash(m2));
+        m2 = m;
+        m2.fps = 240;
+        CHECK(macroHash(m) != macroHash(m2));
     });
 
     std::printf("\n%d checks, %d failures\n", g_checks, g_failures);

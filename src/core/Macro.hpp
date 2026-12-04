@@ -64,6 +64,9 @@ void normalizeInputs(Macro& macro);
 /// button held while any of the merged streams holds it.
 void mergePlayers(Macro& macro);
 
+/// A fingerprint of the inputs and fps (FNV-1a), to tell macros apart when caching.
+uint64_t macroHash(Macro const& macro);
+
 /// Lower-cased file extension including compound ones (".gdr.json", ".mhr.json").
 std::string macroExtension(std::string_view fileName);
 

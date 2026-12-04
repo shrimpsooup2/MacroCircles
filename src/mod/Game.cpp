@@ -1,6 +1,7 @@
 #include "Game.hpp"
 
 #include "Config.hpp"
+#include "Measure.hpp"
 #include "Overlay.hpp"
 
 #include <Geode/Geode.hpp>
@@ -33,9 +34,13 @@ namespace {
 
 constexpr double kProgressPerSecond = 480.0;  // m_currentProgress ticks twice per 240 TPS step since 2.208
 
-std::vector<uint8_t> readFile(std::string const& utf8Path, std::string& error) {
+std::filesystem::path fsPath(std::string const& utf8Path) {
     std::u8string u8(utf8Path.begin(), utf8Path.end());
-    std::ifstream in(std::filesystem::path(u8), std::ios::binary);
+    return std::filesystem::path(u8);
+}
+
+std::vector<uint8_t> readFile(std::string const& utf8Path, std::string& error) {
+    std::ifstream in(fsPath(utf8Path), std::ios::binary);
     if (!in) {
         error = "can't open the file";
         return {};
@@ -129,6 +134,9 @@ bool Game::loadMacro(std::string const& path, std::string& error) {
     m_macro = std::move(parsed.macro);
     m_macroName = fileName(path);
     if (!m_levelKey.empty()) Mod::get()->setSavedValue<std::string>("macro:" + m_levelKey, path);
+    // measured windows belong to the macro they were measured with
+    if (m_windowsMeasured) dropMeasured();
+    if (!m_windows) loadMeasured();
     regenerate();
     return true;
 }
@@ -146,9 +154,58 @@ bool Game::loadWindows(std::string const& path, std::string& error) {
     }
     m_windows = std::move(parsed.set);
     m_windowsName = fileName(path);
+    m_windowsMeasured = false;
     if (!m_levelKey.empty()) Mod::get()->setSavedValue<std::string>("fwc:" + m_levelKey, path);
     regenerate();
     return true;
+}
+
+std::string Game::measuredPath() const {
+    if (!m_macro || m_levelKey.empty()) return "";
+    auto dir = Mod::get()->getSaveDir() / "windows";
+    return (dir / fmt::format("{}-{:016x}.fwc", m_levelKey, mc::macroHash(*m_macro))).string();
+}
+
+bool Game::loadMeasured() {
+    auto path = measuredPath();
+    if (path.empty()) return false;
+    std::error_code ec;
+    if (!std::filesystem::exists(fsPath(path), ec)) return false;
+    std::string error;
+    auto data = readFile(path, error);
+    auto parsed = data.empty() ? mc::FrameWindowParseResult{} : mc::parseFrameWindows(data, path);
+    if (!parsed.ok) return false;
+    m_windows = std::move(parsed.set);
+    m_windowsName = fmt::format("measured ({} clicks)", m_windows->knownCount());
+    m_windowsMeasured = true;
+    return true;
+}
+
+void Game::dropMeasured() {
+    m_windows.reset();
+    m_windowsName.clear();
+    m_windowsMeasured = false;
+    if (!m_levelKey.empty()) Mod::get()->setSavedValue<std::string>("fwc:" + m_levelKey, "");
+}
+
+void Game::setMeasuredWindows(mc::FrameWindowSet set, size_t measured, size_t total) {
+    set.format = "measured";
+    auto path = measuredPath();
+    if (!path.empty()) {
+        std::error_code ec;
+        std::filesystem::create_directories(fsPath(path).parent_path(), ec);
+        auto bytes = mc::writeFwc2(set);
+        std::ofstream out(fsPath(path), std::ios::binary | std::ios::trunc);
+        if (out) out.write(reinterpret_cast<char const*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+        if (!out) log::warn("couldn't save measured windows to {}", path);
+    }
+    m_windows = std::move(set);
+    m_windowsName = measured == total ? fmt::format("measured ({} clicks)", measured)
+                                      : fmt::format("measured ({} of {})", measured, total);
+    m_windowsMeasured = true;
+    // the measured file is found again from the macro; a loaded file would only get in the way
+    if (!m_levelKey.empty()) Mod::get()->setSavedValue<std::string>("fwc:" + m_levelKey, "");
+    regenerate();
 }
 
 void Game::clearMacro() {
@@ -161,6 +218,7 @@ void Game::clearMacro() {
 void Game::clearWindows() {
     m_windows.reset();
     m_windowsName.clear();
+    m_windowsMeasured = false;
     if (!m_levelKey.empty()) Mod::get()->setSavedValue<std::string>("fwc:" + m_levelKey, "");
     regenerate();
 }
@@ -185,8 +243,10 @@ void Game::loadRemembered(GJGameLevel*) {
         if (parsed.ok) {
             m_windows = std::move(parsed.set);
             m_windowsName = fileName(fwcPath);
+            m_windowsMeasured = false;
         }
     }
+    if (!m_windows) loadMeasured();
 }
 
 void Game::startSong(GJGameLevel* level) {
@@ -277,6 +337,7 @@ void Game::attach(PlayLayer* layer) {
         m_macroName.clear();
         m_windows.reset();
         m_windowsName.clear();
+        m_windowsMeasured = false;
         m_song.reset();
         m_songLoading = false;
         m_pendingMap.reset();
@@ -406,7 +467,7 @@ void Game::playMacro(GJBaseGameLayer* layer) {
 
 bool Game::running() const {
     return live() && !m_layer->m_isPaused && !m_completed
-        && m_overlayEnabled && hasMap();
+        && m_overlayEnabled && hasMap() && !Measurer::get().active();
 }
 
 double Game::judgeTime(double timestamp) const {

@@ -3,7 +3,7 @@
 Turn any level into an osu!-style map. Load a bot macro (GDR2, GDR, xdBot, Mega Hack, TASBot, zBot or text) and the mod builds circles from its clicks and the level's song, then you play them on top of the real level.
 
 - **Your clicks play the level.** Each press goes to the game as a real input, so a missed circle can kill you. Turn on *Macro plays the level* to practise the circles while the bot plays.
-- **Timing comes from the level.** How long you have to hit a circle follows how precise that click is in GD: a frame-perfect gets a tight window, a lenient click a wide one. Load frame windows from Frame Window Counter for exact values; otherwise they are estimated from the clicks.
+- **Timing comes from the level.** How long you have to hit a circle follows how precise that click is in GD: a frame-perfect gets a tight window, a lenient click a wide one. **Measure** finds each click's frame window in the level itself: it replays the macro with that click moved a frame earlier and later until it dies, so you don't need Frame Window Counter. Its files still load too.
 - **Holds become sliders or hold circles**, picked per hold from its length and the song: short holds and busy parts get a hold circle (hold while the ring fills, let go when it is full), longer holds over held sounds get a slider. You can force one kind, or plain taps.
 - **Layout difficulty 0–10.** Slider or type a number. 0 keeps circles close with smooth flow, 10 spreads them out with sharp jumps. Timing does not change.
 - **osu! controls.** Two rebindable keys (Z / X by default), mouse buttons, and a tablet area editor with live preview, rotation and aspect lock. On mobile, tap the circles.

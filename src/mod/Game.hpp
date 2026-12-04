@@ -66,7 +66,13 @@ public:
     /// Start reading the level's song if it is wanted and not read yet.
     void refreshSong();
 
+    /// Measured windows (Measurer): use them now and keep them for this macro.
+    void setMeasuredWindows(mc::FrameWindowSet set, size_t measured, size_t total);
+
     bool hasMacro() const { return m_macro.has_value(); }
+    mc::Macro const* macroData() const { return m_macro ? &*m_macro : nullptr; }
+    bool twoPlayer() const { return m_twoPlayer; }
+    bool windowsMeasured() const { return m_windowsMeasured; }
     bool hasMap() const { return !m_map.objects.empty(); }
     std::string const& macroName() const { return m_macroName; }
     std::string const& windowsName() const { return m_windowsName; }
@@ -128,6 +134,7 @@ private:
     std::string m_macroName;
     std::optional<mc::FrameWindowSet> m_windows;
     std::string m_windowsName;
+    bool m_windowsMeasured = false;
     SongPtr m_song;
     bool m_songLoading = false;
     std::string m_levelKey;
@@ -164,6 +171,11 @@ private:
     void applyMap(mc::Beatmap map);
     void startSong(GJGameLevel* level);
     void loadRemembered(GJGameLevel* level);
+    /// Where measured windows for the loaded macro are kept (empty without a macro).
+    std::string measuredPath() const;
+    /// Use measured windows saved earlier for the loaded macro, if there are any.
+    bool loadMeasured();
+    void dropMeasured();
     void releaseAll(double timestamp);
     void sendToGame(int button, bool down, bool player2, double timestamp);
     void sampleCursor();

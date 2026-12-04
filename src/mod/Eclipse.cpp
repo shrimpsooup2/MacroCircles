@@ -2,6 +2,7 @@
 
 #include "Config.hpp"
 #include "Game.hpp"
+#include "Measure.hpp"
 #include "ui/MapPopup.hpp"
 #include "ui/TabletPopup.hpp"
 
@@ -27,6 +28,9 @@ void setupEclipse() {
     tab.addButton("Map", [] {
         if (auto popup = MapPopup::create()) popup->show();
     }).setDescription("Load a macro and frame windows, set the layout difficulty.");
+    tab.addButton("Measure frame windows", [] {
+        Measurer::get().prompt();
+    }).setDescription("Replay the macro in the level and find how many frames each click has.");
 
     for (char const* key : {"macro-plays", "aim-gate", "no-fail"}) {
         if (auto setting = Mod::get()->getSetting(key)) tab.addModSettingToggle(setting);
@@ -50,6 +54,16 @@ void setupEclipse() {
     tab.addButton("Keys and settings", [] {
         openSettingsPopup(Mod::get(), false);
     });
+#endif
+}
+
+bool eclipseBotBusy() {
+#ifdef MC_HAS_ECLIPSE
+    if (!Loader::get()->isModLoaded("eclipse.eclipse-menu")) return false;
+    // 0 disabled, 1 recording, 2 playing back
+    return eclipse::config::getInternal<int>("bot.state", 0) != 0;
+#else
+    return false;
 #endif
 }
 

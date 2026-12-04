@@ -5,7 +5,7 @@ A Geode mod for Geometry Dash 2.2091 that builds an osu!-style map from a bot ma
 ## How a run works
 
 1. Open a level, pause, press the circle button (or use the *Macro Circles* tab in Eclipse) and load a macro. The mod remembers it for that level.
-2. The map is built from the macro's clicks. If you also load a frame-window file, the hit windows come from it; otherwise they are estimated from how close the clicks are to each other.
+2. The map is built from the macro's clicks. The hit windows come from each click's frame window: **measure** them in the level (the mod offers to after you load a macro), or load a Frame Window Counter / NaNDL file. Without either they are estimated from how close the clicks are to each other.
 3. Play. Every press of an osu! key is judged against the next circle **and** sent to GD as a real input for the player and button that circle came from, with the press's own timestamp, through GD's input queue. Miss a jump and the cube dies.
 
 | Setting | Effect |
@@ -55,6 +55,25 @@ Turn on *Tablet mode*, then *Tablet area → Edit*. Set your driver (OpenTabletD
 
 Typed values apply on Enter or when you leave the field.
 
+## Frame windows
+
+A click's frame window is how many 240 TPS frames it can land on and the run still survives; 1 is frame-perfect. That's what Frame Window Counter and the NaNDL calculator work with, but they leave finding it to you: retry the click a frame early or late in practice and see whether you die. *Measure* does that for every click of the macro:
+
+1. It plays the macro in the level the way a bot does: inputs go in when `m_currentProgress / 2` reaches their frame. It steps the game by hand, one physics step per update and as many as fit in a frame, behind a cover with the sound muted.
+2. Before each click it saves the game: a practice checkpoint, plus a copy of the player fields GD's checkpoints round or leave out (the same idea as bots' "practice fix"). It only saves where no button is held, since checkpoints don't keep held buttons.
+3. From the save it replays with only that click moved: 0 first (the recording must survive), then −1, +1, −2, +2, … up to ±16 frames. Each side stops at its first death. A replay survives if it gets 0.5 s past the latest frame tried and past the next two clicks. Deaths are caught in `destroyPlayer` and not acted on, like noclip.
+4. Window = 1 + frames early + frames late that survived. A click can't cross the same button's neighbouring press or release.
+
+Presses and releases (hold ends) are both measured. Measured windows are saved per level and macro in the mod's save folder (`windows/`) and come back automatically with the same macro. They are used like loaded files.
+
+A 70-second level takes roughly 1–3 minutes, depending on how heavy it is. While it runs, the level is in practice mode and your input is ignored. Attempts, jumps and stats from it are not counted. Pausing cancels.
+
+Before measuring:
+
+- Leave practice mode and turn off start positions: the macro starts at the level's beginning.
+- Set Eclipse's bot to *Disabled* (the mod refuses otherwise, since it would press too).
+- The macro has to beat the level at 240 TPS. Macros made with a TPS bypass at another rate won't replay. If the macro dies by itself partway, the clicks before that point are kept and the rest are estimated.
+
 ## Display
 
 Flat circles with a white edge, approach rings, a thin progress line, combo at the bottom left and accuracy at the top right. 300s show nothing; 100 and 50 show a small coloured dot; a miss shows a red X. The key overlay and hit error bar are off by default. *Dim the level* darkens the game under the circles.
@@ -62,13 +81,13 @@ Flat circles with a white edge, approach rings, a thin progress line, combo at t
 ## Files
 
 - **Macros:** GDR2 (Eclipse, xdBot, Mega Hack, …), GDR v1 JSON / MessagePack, xdBot JSON, Mega Hack JSON, TASBot JSON, zBot `.zbf`, plain text.
-- **Frame windows:** Frame Window Counter `.fwc` and NaNDL calculator JSON.
+- **Frame windows:** measured in the level (above), Frame Window Counter `.fwc` and NaNDL calculator JSON.
 
 Frames use the bot clock (Eclipse's `m_currentProgress / 2` at 240 TPS). One-player levels merge the macro's player 1 and player 2 streams, since GD sends both to the same cube.
 
 ## Eclipse
 
-If Eclipse is installed, a *Macro Circles* tab has the map popup, the main toggles, a layout difficulty field, the tablet editor and a link to the settings. Eclipse is optional.
+If Eclipse is installed, a *Macro Circles* tab has the map popup, *Measure frame windows*, the main toggles, a layout difficulty field, the tablet editor and a link to the settings. Eclipse is optional.
 
 If you use *Macro plays the level*, turn Eclipse's own replay off: the mod already plays the macro.
 
@@ -86,14 +105,14 @@ Core tests (map generator, judge, macro and window parsers, tablet maths) build 
 ./tests/run_tests.sh
 ```
 
-`src/core` is plain C++ with no Geode dependency. `src/mod` is the Geode part: hooks, input, overlay, popups, FMOD song decoding and Eclipse.
+`src/core` is plain C++ with no Geode dependency, including the window search (`WindowProbe`, tested against a simulated level). `src/mod` is the Geode part: hooks, input, overlay, popups, FMOD song decoding, Eclipse, and `Measure.cpp`, which drives GD for the window search.
 
 `tools/levelgen` (example level + macro + windows from a song) and `tools/preview/render.py` (renders the overlay to a video outside the game) were used to make the preview videos. `tools/icon/make_icon.py` draws `logo.png`.
 
 ## Status
 
-- The core is unit tested (373 checks, under ASan and UBSan).
-- The mod compiles for Android64 against Geode 6.1.0 and the 2.2091 bindings. It has **not** been run inside the game yet, so expect to tune things: hook timing, overlay position under unusual camera effects, and tablet edge cases.
+- The core is unit tested (402 checks, under ASan and UBSan).
+- The mod compiles for Android64 against Geode 6.1.0 and the 2.2091 bindings, and CI builds every platform. It has **not** been run inside the game yet, so expect to tune things: hook timing, overlay position under unusual camera effects, and tablet edge cases. Measuring checks itself as it goes: it stops with a message if GD doesn't step one frame per update, if inputs don't go in, or if a save loads on the wrong frame. It logs how far GD's own checkpoint was off for the first loads.
 
 ## Geode Index
 

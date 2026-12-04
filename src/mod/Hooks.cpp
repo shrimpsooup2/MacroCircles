@@ -2,6 +2,7 @@
 
 #include "Config.hpp"
 #include "Game.hpp"
+#include "Measure.hpp"
 #include "ui/MapPopup.hpp"
 
 #include <Geode/Geode.hpp>
@@ -23,15 +24,17 @@ class $modify(MCPlayLayer, PlayLayer) {
 
     void resetLevel() {
         PlayLayer::resetLevel();
-        Game::get().onReset();
+        // while measuring, resets are loads of a save: nothing for the map to do
+        if (!Measurer::get().active()) Game::get().onReset();
     }
 
     void postUpdate(float dt) {
         PlayLayer::postUpdate(dt);
-        Game::get().onFrame();
+        if (!Measurer::get().active()) Game::get().onFrame();
     }
 
     void pauseGame(bool unfocused) {
+        if (Measurer::get().onPause(unfocused)) return;
         Game::get().onPause();
         PlayLayer::pauseGame(unfocused);
     }
@@ -42,11 +45,13 @@ class $modify(MCPlayLayer, PlayLayer) {
     }
 
     void levelComplete() {
+        if (Measurer::get().onLevelEnd()) return;   // a replay reached the end: it survived
         PlayLayer::levelComplete();
         Game::get().onComplete();
     }
 
     void onQuit() {
+        Measurer::get().onQuit(this);
         Game::get().detach(this);
         PlayLayer::onQuit();
     }
@@ -59,13 +64,22 @@ class $modify(MCBaseLayer, GJBaseGameLayer) {
 
     // every GD input (keys, clicks, touches, our forwarded presses) ends up here
     void handleButton(bool down, int button, bool isPlayer1) {
-        if (isPlayLayer() && !Game::get().allowGameButton(down, button)) return;
+        if (isPlayLayer()) {
+            auto& measurer = Measurer::get();
+            if (measurer.active()) {
+                if (!measurer.injecting()) return;   // only the macro plays while measuring
+            } else if (!Game::get().allowGameButton(down, button)) {
+                return;
+            }
+        }
         GJBaseGameLayer::handleButton(down, button, isPlayer1);
     }
 
     void processQueuedButtons(float dt, bool clearInputQueue) {
         GJBaseGameLayer::processQueuedButtons(dt, clearInputQueue);
-        if (isPlayLayer()) Game::get().playMacro(this);
+        if (!isPlayLayer()) return;
+        if (Measurer::get().active()) Measurer::get().onQueuedButtons(this);
+        else Game::get().playMacro(this);
     }
 };
 
