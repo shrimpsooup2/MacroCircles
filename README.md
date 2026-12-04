@@ -57,16 +57,25 @@ Typed values apply on Enter or when you leave the field.
 
 ## Frame windows
 
-A click's frame window is how many 240 TPS frames it can land on and the run still survives; 1 is frame-perfect. That's what Frame Window Counter and the NaNDL calculator work with, but they leave finding it to you: retry the click a frame early or late in practice and see whether you die. *Measure* does that for every click of the macro:
+A click's frame window is how many 240 TPS frames it can land on and the run still survives; 1 is frame-perfect. That's what Frame Window Counter and the NaNDL calculator work with, but they leave finding it to you: retry the click a frame early or late in practice and see whether you die. *Measure* does that for every click of the macro, and also finds out what a click that lands off does to the clicks after it.
 
-1. It plays the macro in the level the way a bot does: inputs go in when `m_currentProgress / 2` reaches their frame. It steps the game by hand, one physics step per update and as many as fit in a frame, behind a cover with the sound muted.
-2. Before each click it saves the game: a practice checkpoint, plus a copy of the player fields GD's checkpoints round or leave out (the same idea as bots' "practice fix"). It only saves where no button is held, since checkpoints don't keep held buttons.
-3. From the save it replays with only that click moved: 0 first (the recording must survive), then −1, +1, −2, +2, … up to ±16 frames. Each side stops at its first death. A replay survives if it gets 0.5 s past the latest frame tried and past the next two clicks. Deaths are caught in `destroyPlayer` and not acted on, like noclip.
-4. Window = 1 + frames early + frames late that survived. A click can't cross the same button's neighbouring press or release.
+1. **The macro's own run.** It plays the macro once the way a bot does (inputs go in when `m_currentProgress / 2` reaches their frame), stepping the game by hand behind a cover, muted and with the level hidden. It records the player's state on every frame: position, velocity, game mode, gravity, size, speed and held buttons, for both players in dual.
+2. **Bot spam.** Bots spam: a wave or ship part can have a tap or let-go every couple of frames. Each quick tap or let-go (under 0.05 s, next to another that quick) is replayed without it, from a save just before. If the run comes straight back to exactly the macro's (a tap while the wave slides along a block, a re-press of a button that is already held), it did nothing, and the macro is measured, and the map made, without it. Spam that changes the run stays, however fast it is: no click that matters is skipped. Then the macro without it is played once more, and that is the run the rest is measured on. *Leave out bot spam* turns this off.
+3. **Saves.** Before each click it saves the game: a practice checkpoint, plus a copy of the player fields GD's checkpoints round or leave out, held buttons included. So a click in the middle of a long ship or wave hold is measured from a save just before it. Clicks in the first two frames replay from a restart instead.
+4. **Tries.** From the save it replays with the click moved: +1, −1, +2, −2, … up to ±16 frames, each side until its first death. A *tap* (let go within 0.15 s, the length under which a hold becomes a circle) moves together with its release: a late tap is let go late too. Hold presses and releases (ship, wave, robot holds) are each measured on their own. A side whose tries all come back in line stops once the note's window can't get any wider (12 frames with the default window mapping, never under 8).
+5. **Alignment.** Every try is compared with the macro's run. If the player comes back to exactly the macro's state for 4 frames in a row (a cube jump that lands, a ship that bumps the same ceiling), that click doesn't change anything after it: the try stops there, which is what keeps most tries short. If it survives but stays out of line (a ship clicked late flies a little higher from then on), it looks for where the next click now has to be. If it dies, it moves up to the next three clicks of that player to find timings that survive.
+6. **Moving the next clicks.** That search tries shifts near the click's own offset first (a late click usually wants a late release), walks towards whatever brings the player closest to the macro's run on the frame the next click comes, saves between clicks and gives up after 20 replays. A drift too small to matter (under 1 unit where the next click comes) is left alone.
+7. **Following a drift further.** A try only has to survive a short stretch after the click (half a second, or the next two clicks). A run that stays out of line can still die seconds later, so for each side the widest try that stayed out of line (and that no new timing brought back) is played on for 4 more seconds; if it dies, the tries in between are halved until the widest one that lives is found, and the window ends there.
 
-Presses and releases (hold ends) are both measured. Measured windows are saved per level and macro in the mod's save folder (`windows/`) and come back automatically with the same macro. They are used like loaded files.
+Each click ends up with an early and a late side, the same with the next clicks moved, and for each offset that needed it, how far each of the next clicks moves. In play the hit window has separate early and late sides, and when you hit a note N frames off, the next notes move by the measured amounts (*Move notes after off hits*), so the circles keep matching what the level needs. *Measure how notes move* can be turned off to measure only the windows, in about half the time.
 
-A 70-second level takes roughly 1–3 minutes, depending on how heavy it is. While it runs, the level is in practice mode and your input is ignored. Attempts, jumps and stats from it are not counted. Pausing cancels.
+While measuring, decoration that nothing can move or point at (no groups) is taken out of the level, so each frame runs faster, and put back afterwards (*Skip decoration while measuring*).
+
+Every save is checked: the frames right after a load have to match the macro's run. If a save doesn't come back exactly, that click is compared with a replay of its own save instead; if that doesn't replay the same way either, only survival counts. If saves with buttons held keep failing, it goes back to saving only where nothing is held. The log lists how each part went.
+
+Presses and releases are both measured. Measured windows are saved per level and macro in the mod's save folder (`windows/*.mcw`) and come back automatically with the same macro. They are used like loaded files.
+
+A 70-second level takes roughly 1–3 minutes, depending on how heavy it is and how many clicks change the run (about half that with *Measure how notes move* off). While it runs, the level is in practice mode and your input is ignored. Attempts, jumps and stats from it are not counted. Pausing cancels.
 
 Before measuring:
 
@@ -105,13 +114,14 @@ Core tests (map generator, judge, macro and window parsers, tablet maths) build 
 ./tests/run_tests.sh
 ```
 
-`src/core` is plain C++ with no Geode dependency, including the window search (`WindowProbe`, tested against a simulated level). `src/mod` is the Geode part: hooks, input, overlay, popups, FMOD song decoding, Eclipse, and `Measure.cpp`, which drives GD for the window search.
+`src/core` is plain C++ with no Geode dependency, including the window search (`WindowProbe`, tested against simulated levels, and against a browser port of GD's physics with `tools/webdashers`). `src/mod` is the Geode part: hooks, input, overlay, popups, FMOD song decoding, Eclipse, and `Measure.cpp`, which drives GD for the window search.
 
 `tools/levelgen` (example level + macro + windows from a song) and `tools/preview/render.py` (renders the overlay to a video outside the game) were used to make the preview videos. `tools/icon/make_icon.py` draws `logo.png`.
 
 ## Status
 
-- The core is unit tested (402 checks, under ASan and UBSan).
+- The core is unit tested (516 checks, under ASan and UBSan).
+- The window search was checked against brute force on a browser port of GD's physics (web-dashers, Stereo Madness, 268 inputs): every sampled click moved ±1…16 frames and replayed from a restart to the macro's end. See `tools/webdashers/README.md` for the numbers.
 - The mod compiles for Android64 against Geode 6.1.0 and the 2.2091 bindings, and CI builds every platform. It has **not** been run inside the game yet, so expect to tune things: hook timing, overlay position under unusual camera effects, and tablet edge cases. Measuring checks itself as it goes: it stops with a message if GD doesn't step one frame per update, if inputs don't go in, or if a save loads on the wrong frame. It logs how far GD's own checkpoint was off for the first loads.
 
 ## Geode Index

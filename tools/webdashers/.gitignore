@@ -1,0 +1,3 @@
+build/
+*.macro.txt
+*.result.json

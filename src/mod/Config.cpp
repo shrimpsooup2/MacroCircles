@@ -32,6 +32,7 @@ mc::JudgeSettings Config::judge() const {
     mc::JudgeSettings j;
     j.requireAim = true;
     j.noFail = noFail;
+    j.realign = realignNotes;
     return j;
 }
 
@@ -74,6 +75,10 @@ void reloadConfig() {
     g.useSong = setting<bool>("use-song");
     g.songNotes = setting<bool>("song-notes");
     c.offsetSeconds = static_cast<double>(setting<int64_t>("audio-offset")) / 1000.0;
+    c.realignNotes = setting<bool>("realign-notes");
+    c.measureRealign = setting<bool>("measure-realign");
+    c.measureThinSpam = setting<bool>("measure-thin-spam");
+    c.measureSkipDeco = setting<bool>("measure-skip-deco");
 
     c.dim = static_cast<float>(setting<double>("dim"));
     c.showHud = setting<bool>("show-hud");

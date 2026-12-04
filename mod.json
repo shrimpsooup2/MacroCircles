@@ -222,6 +222,30 @@
             "description": "Add circles on strong beats with no click behind them (they never reach the game).",
             "default": false
         },
+        "realign-notes": {
+            "type": "bool",
+            "name": "Move notes after off hits",
+            "description": "With measured frame windows: when you hit a note early or late, the notes after it move the way the level needs (a late ship click wants a late release), so the run stays alive and in line.",
+            "default": true
+        },
+        "measure-realign": {
+            "type": "bool",
+            "name": "Measure how notes move",
+            "description": "When measuring frame windows, also find how the next clicks have to move when a click is early or late. Takes about twice as long.",
+            "default": true
+        },
+        "measure-thin-spam": {
+            "type": "bool",
+            "name": "Leave out bot spam",
+            "description": "When measuring, quick taps and let-gos in bot spam (wave, ship) that the run doesn't need are left out of the map: without them the run comes straight back in line. Spam that changes the run stays, as fast as it has to be. Measure again after changing this.",
+            "default": true
+        },
+        "measure-skip-deco": {
+            "type": "bool",
+            "name": "Skip decoration while measuring",
+            "description": "Leaves out decoration that nothing can move or point at (objects without groups) while measuring, so the level runs faster. It is put back afterwards. Turn it off if a level measures differently than it plays.",
+            "default": true
+        },
         "audio-offset": {
             "type": "int",
             "name": "Offset (ms)",

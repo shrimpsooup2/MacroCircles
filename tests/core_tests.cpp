@@ -21,6 +21,7 @@
 #include <cstdio>
 #include <cstring>
 #include <functional>
+#include <map>
 #include <random>
 #include <string>
 #include <vector>
@@ -43,11 +44,10 @@ static std::span<uint8_t const> bytes(std::string const& s) {
     return {reinterpret_cast<uint8_t const*>(s.data()), s.size()};
 }
 
-// ---------------------------------------------------------------- window measuring: a fake game
-// Each press / release (in order) survives only inside its own range of frames; outside it the
-// player dies a few frames later. A missed input kills too. Saves drop held buttons on load, like
-// GD's checkpoints, so measuring from a save taken mid-hold would give wrong answers.
-struct FakeGame : ProbeGame {
+// ---------------------------------------------------------------- window measuring: fake games
+// RangeGame: each press / release (in order) survives only inside its own range of frames;
+// outside it the player dies a few frames later. A missed input kills too.
+struct RangeGame : ProbeGame {
     struct State {
         int64_t frame = 0;
         size_t presses = 0, releases = 0;
@@ -57,9 +57,11 @@ struct FakeGame : ProbeGame {
     };
     std::vector<std::pair<int64_t, int64_t>> pressOk, releaseOk;
     int64_t endFrame = 1 << 30;
-    State s, saved;
-    bool hasSave = false;
-    int savesWhileHeld = 0, saves = 0, loads = 0;
+    bool heldSaves = true;
+    int64_t startAt = 0;      // GD can read inputs a frame after its counter: restarts land on 1
+    State s;
+    std::vector<State> slots;
+    int savesWhileHeld = 0, saves = 0, loads = 0, restarts = 0;
 
     int64_t frame() const override { return s.frame; }
     void judge(std::vector<std::pair<int64_t, int64_t>> const& ok, size_t index) {
@@ -79,19 +81,179 @@ struct FakeGame : ProbeGame {
     }
     bool dead() const override { return s.dead; }
     bool finished() const override { return s.frame >= endFrame; }
-    bool save() override { if (s.held) ++savesWhileHeld; saved = s; hasSave = true; ++saves; return true; }
-    bool load() override {
-        if (!hasSave) return false;
-        s = saved;
-        s.held = false;   // like GD: held buttons are not restored
+    Fingerprint fingerprint() const override {
+        Fingerprint fp;
+        fp.hash = s.presses * 1000003ull ^ s.releases * 7919ull ^ (s.held ? 1ull : 0ull) ^ (static_cast<uint64_t>(s.deathAt + 1) << 40);
+        return fp;
+    }
+    bool restart() override { s = {}; s.frame = startAt; slots.clear(); ++restarts; return true; }
+    bool save(int slot) override {
+        if (slot < 0) return false;
+        if (s.held) ++savesWhileHeld;
+        slots.resize(static_cast<size_t>(slot));
+        slots.push_back(s);
+        ++saves;
+        return true;
+    }
+    bool load(int slot) override {
+        if (slot < 0 || slot >= static_cast<int>(slots.size())) return false;
+        slots.resize(static_cast<size_t>(slot) + 1);
+        s = slots.back();
         ++loads;
         return true;
     }
+    bool keepsHeldButtons() const override { return heldSaves; }
 };
 
+// CorridorGame: a little physics game. Player 1's jump button flies a wave, a ship or a cube
+// (by frame); the level is a corridor around the macro's own path, `margin` units each side.
+// Like GD, only the state decides what comes next: a moved cube jump comes back in line when it
+// lands, a moved wave or ship click stays out of line until another input fixes it.
+struct CorridorGame : ProbeGame {
+    enum class Mode { Wave, Ship, Cube };
+    struct State {
+        int64_t frame = 0;
+        double y = 100.0, vy = 0.0;
+        std::map<int, bool> held;
+        bool dead = false;
+    };
+    std::function<Mode(int64_t)> modeAt = [](int64_t) { return Mode::Wave; };
+    std::function<double(int64_t)> margin = [](int64_t) { return 1e9; };
+    double floor = -1e18;         // the player slides along it (like a wave on a block)
+    std::vector<double> path;     // the macro's own y on each frame
+    int64_t endFrame = 1 << 30;
+    bool heldSaves = true;
+    bool dropHeldOnLoad = false;  // like GD's checkpoints without the re-press
+    double loadNoise = 0.0;       // added to y on each load (inexact loads)
+    bool randomNoise = false;     // ... a different amount each time
+    double lateNoise = 0.0;       // added to y this many frames after a load: off in a way that
+    int lateNoiseAfter = 30;      // only shows later (like a landing snap the checkpoint forgot)
+    int64_t lateNoiseAt = -1;
+    State s;
+    std::vector<State> slots;
+    int loads = 0, saves = 0, restarts = 0, heldSavesTaken = 0;
+    uint32_t rng = 12345;
+
+    int64_t frame() const override { return s.frame; }
+    bool anyHeld() const { for (auto const& [k, v] : s.held) if (v) return true; return false; }
+    void physics() {
+        auto it = s.held.find(1 * 2);
+        bool const h = it != s.held.end() && it->second;
+        switch (modeAt(s.frame)) {
+            case Mode::Wave: s.vy = h ? 1.0 : -1.0; s.y += s.vy; break;
+            case Mode::Ship: s.vy = std::clamp(s.vy + (h ? 0.25 : -0.25), -2.0, 2.0); s.y += s.vy; break;
+            case Mode::Cube:
+                if (s.y <= 0 && h) s.vy = 4.0;
+                else if (s.y > 0) s.vy -= 0.25;
+                s.y += s.vy;
+                if (s.y <= 0) { s.y = 0; s.vy = 0; }
+                break;
+        }
+        if (s.y < floor) {
+            s.y = floor;
+            s.vy = 0.0;
+        }
+    }
+    void apply(std::span<ProbeInput const> inputs) {
+        for (auto const& in : inputs) s.held[in.button * 2 + (in.player2 ? 1 : 0)] = in.down;
+    }
+    bool step(std::span<ProbeInput const> inputs) override {
+        apply(inputs);
+        physics();
+        ++s.frame;
+        if (s.frame == lateNoiseAt) {
+            s.y += lateNoise;
+            lateNoiseAt = -1;
+        }
+        if (!path.empty()) {
+            size_t const i = std::min(static_cast<size_t>(s.frame), path.size() - 1);
+            if (std::abs(s.y - path[i]) > margin(s.frame)) s.dead = true;
+        }
+        return true;
+    }
+    bool dead() const override { return s.dead; }
+    bool finished() const override { return s.frame >= endFrame; }
+    Fingerprint fingerprint() const override {
+        Fingerprint fp;
+        fp.values[0] = s.y;
+        fp.values[1] = s.vy * 8.0;
+        uint64_t h = static_cast<uint64_t>(modeAt(s.frame)) + 1;
+        for (auto const& [k, v] : s.held) if (v) h = h * 31 + static_cast<uint64_t>(k) + 1;
+        fp.hash = h;
+        return fp;
+    }
+    bool restart() override { s = {}; slots.clear(); lateNoiseAt = -1; ++restarts; return true; }
+    bool save(int slot) override {
+        if (slot < 0) return false;
+        if (anyHeld()) ++heldSavesTaken;
+        slots.resize(static_cast<size_t>(slot));
+        slots.push_back(s);
+        ++saves;
+        return true;
+    }
+    bool load(int slot) override {
+        if (slot < 0 || slot >= static_cast<int>(slots.size())) return false;
+        slots.resize(static_cast<size_t>(slot) + 1);
+        s = slots.back();
+        if (dropHeldOnLoad) s.held.clear();
+        if (randomNoise) {
+            rng = rng * 1664525u + 1013904223u;
+            s.y += loadNoise * static_cast<double>(rng % 1000 + 1);
+        } else {
+            s.y += loadNoise;
+        }
+        lateNoiseAt = lateNoise != 0.0 ? s.frame + lateNoiseAfter : -1;
+        ++loads;
+        return true;
+    }
+    bool keepsHeldButtons() const override { return heldSaves; }
+
+    /// Play the macro once without dying and keep its path: that's the level.
+    void trace(std::vector<ProbeInput> const& inputs, int64_t frames) {
+        State const keep = s;
+        s = {};
+        path.assign(1, s.y);
+        size_t k = 0;
+        for (int64_t f = 0; f < frames; ++f) {
+            std::vector<ProbeInput> now;
+            while (k < inputs.size() && inputs[k].frame == f) now.push_back(inputs[k++]);
+            apply(now);
+            physics();
+            ++s.frame;
+            path.push_back(s.y);
+        }
+        s = keep;
+    }
+
+    /// Does the macro, with some inputs moved, survive to `until`?
+    bool survives(std::vector<ProbeInput> inputs, std::vector<std::pair<int64_t, int64_t>> const& moves, int64_t until) {
+        for (auto const& [from, to] : moves) {
+            for (auto& in : inputs) if (in.frame == from) { in.frame = to; break; }
+        }
+        std::stable_sort(inputs.begin(), inputs.end(), [](auto const& a, auto const& b) { return a.frame < b.frame; });
+        State const keep = s;
+        s = {};
+        size_t k = 0;
+        bool ok = true;
+        while (s.frame < until) {
+            std::vector<ProbeInput> now;
+            while (k < inputs.size() && inputs[k].frame == s.frame) now.push_back(inputs[k++]);
+            step(now);
+            if (s.dead) { ok = false; break; }
+        }
+        s = keep;
+        return ok;
+    }
+};
+
+static FrameWindowEntry const* entryAt(FrameWindowSet const& set, int64_t frame, bool down) {
+    for (auto const& e : set.entries) if (static_cast<int64_t>(e.frame) == frame && e.down == down) return &e;
+    return nullptr;
+}
+
 static double windowAt(FrameWindowSet const& set, int64_t frame, bool down) {
-    for (auto const& e : set.entries) if (static_cast<int64_t>(e.frame) == frame && e.down == down) return e.window;
-    return -1;
+    auto e = entryAt(set, frame, down);
+    return e ? e->window : -1;
 }
 
 // ---------------------------------------------------------------- GDR2 writer (spec-based)
@@ -308,7 +470,16 @@ int main() {
     test("frame windows: fwc2 round trip + nandl json", [] {
         FrameWindowSet set;
         set.fps = 240;
-        set.entries = {{100, 1.0, false, true, true}, {300, 6.5, false, true, true}, {305, 2.0, false, false, true}, {400, 3, false, true, false}};
+        auto fwe = [](double frame, double window, bool p2, bool down, bool known) {
+            FrameWindowEntry e;
+            e.frame = frame;
+            e.window = window;
+            e.player2 = p2;
+            e.down = down;
+            e.known = known;
+            return e;
+        };
+        set.entries = {fwe(100, 1.0, false, true, true), fwe(300, 6.5, false, true, true), fwe(305, 2.0, false, false, true), fwe(400, 3, false, true, false)};
         auto data = writeFwc2(set);
         auto res = parseFrameWindows(data, "w.fwc");
         CHECK(res.ok);
@@ -441,7 +612,10 @@ int main() {
         fw.fps = 240;
         for (auto const& in : macro.inputs) {
             if (!in.down) continue;
-            fw.entries.push_back({static_cast<double>(in.frame), in.frame % 2 ? 1.0 : 8.0, false, true, true});
+            FrameWindowEntry e;
+            e.frame = static_cast<double>(in.frame);
+            e.window = in.frame % 2 ? 1.0 : 8.0;
+            fw.entries.push_back(e);
         }
         GeneratorSettings gs;
         gs.windowMapping = WindowMapping::Linear;
@@ -729,50 +903,105 @@ int main() {
         CHECK_NEAR(edge.x, l.toPlayfield(0, 0).x, 1e-3);
     });
 
+    auto pin = [](int64_t f, bool down, uint8_t button = 1) { ProbeInput p; p.frame = f; p.down = down; p.button = button; return p; };
+
     test("window probe: measures press and release windows like a player would", [&] {
-        auto in = [](int64_t f, bool down) { ProbeInput p; p.frame = f; p.down = down; return p; };
         std::vector<ProbeInput> inputs = {
-            in(100, true), in(110, false),     // tap with a short hold
-            in(200, true), in(260, false),     // frame-perfect press, a long hold
-            in(300, true), in(305, false),
+            pin(100, true), pin(110, false),     // tap with a short hold
+            pin(200, true), pin(260, false),     // frame-perfect press, a long hold
+            pin(300, true), pin(305, false),
         };
-        FakeGame g;
-        g.pressOk = {{97, 103}, {200, 200}, {290, 330}};
-        g.releaseOk = {{105, 140}, {259, 261}, {300, 309}};
-        WindowProbe probe(inputs);
-        CHECK(probe.targetCount() == 6);
+        for (bool held : {true, false}) {
+            RangeGame g;
+            g.heldSaves = held;
+            g.pressOk = {{97, 103}, {200, 200}, {290, 330}};
+            g.releaseOk = {{105, 140}, {259, 261}, {300, 309}};
+            WindowProbe probe(inputs);
+            CHECK(probe.targetCount() == 6);
+            while (!probe.run(g, 1000000)) {}
+            CHECK(probe.error().empty());
+            auto set = probe.result();
+            CHECK(set.fps == 240.0 && set.entries.size() == 6);
+            CHECK_NEAR(windowAt(set, 100, true), 7, 0);    // 97..103
+            CHECK_NEAR(windowAt(set, 200, true), 1, 0);    // frame-perfect
+            // a tap: its release (305) moves with it, so the release's own range limits it: 295..304
+            CHECK_NEAR(windowAt(set, 300, true), 10, 0);
+            CHECK_NEAR(windowAt(set, 110, false), 22, 0);  // 105..126
+            CHECK_NEAR(windowAt(set, 260, false), 3, 0);   // 259..261
+            CHECK_NEAR(windowAt(set, 305, false), 9, 0);   // 301 (after its press)..309
+            auto e = entryAt(set, 100, true);
+            CHECK(e && e->early == 3 && e->late == 3 && e->hasSides());
+            CHECK(probe.measuredCount() == 6 && probe.done());
+            if (held) CHECK(g.savesWhileHeld > 0 && probe.stats().heldSaves > 0);
+            else CHECK(g.savesWhileHeld == 0);
+            CHECK(probe.stats().inexactLoads == 0 && probe.stats().exactLoads > 0);
+
+            // the same work in small slices gives the same answer
+            RangeGame g2;
+            g2.heldSaves = held;
+            g2.pressOk = g.pressOk;
+            g2.releaseOk = g.releaseOk;
+            WindowProbe sliced(inputs);
+            int calls = 0;
+            while (!sliced.run(g2, 7)) ++calls;
+            CHECK(calls > 50);
+            auto set2 = sliced.result();
+            bool same = set2.entries.size() == set.entries.size();
+            for (size_t i = 0; same && i < set.entries.size(); ++i) same = set.entries[i].window == set2.entries[i].window;
+            CHECK(same);
+            CHECK(sliced.stepsUsed() == probe.stepsUsed());
+        }
+    });
+
+    test("window probe: a tap's release moves with it (a late tap is let go late too)", [&] {
+        // 1-frame taps, as bots write them: the press alone could never be tried late
+        std::vector<ProbeInput> taps = {pin(100, true), pin(101, false), pin(200, true), pin(201, false)};
+        RangeGame g;
+        g.pressOk = {{95, 108}, {190, 210}};
+        g.releaseOk = {{96, 109}, {191, 260}};
+        WindowProbe probe(taps);
         while (!probe.run(g, 1000000)) {}
         CHECK(probe.error().empty());
-        auto set = probe.result();
-        CHECK(set.fps == 240.0 && set.entries.size() == 6);
-        CHECK_NEAR(windowAt(set, 100, true), 7, 0);    // 97..103
-        CHECK_NEAR(windowAt(set, 200, true), 1, 0);    // frame-perfect
-        CHECK_NEAR(windowAt(set, 300, true), 15, 0);   // 290..304: it can't go past its own release
-        CHECK_NEAR(windowAt(set, 110, false), 22, 0);  // 105..126
-        CHECK_NEAR(windowAt(set, 260, false), 3, 0);   // 259..261
-        CHECK_NEAR(windowAt(set, 305, false), 9, 0);   // 301 (after its press)..309
-        CHECK(g.savesWhileHeld == 0);
-        CHECK(probe.measuredCount() == 6 && probe.done());
+        auto const set = probe.result();
+        auto e = entryAt(set, 100, true);
+        CHECK(e && e->early == 5 && e->late == 8);   // 95..108, its release 96..109
+        auto e2 = entryAt(set, 200, true);
+        CHECK(e2 && e2->early == 10 && e2->late == 10);
 
-        // the same work in small slices gives the same answer
-        FakeGame g2;
+        // without it the press stops at its own release
+        RangeGame g2;
         g2.pressOk = g.pressOk;
         g2.releaseOk = g.releaseOk;
-        WindowProbe sliced(inputs);
-        int calls = 0;
-        while (!sliced.run(g2, 7)) ++calls;
-        CHECK(calls > 50);
-        auto set2 = sliced.result();
-        bool same = set2.entries.size() == set.entries.size();
-        for (size_t i = 0; same && i < set.entries.size(); ++i) same = set.entries[i].window == set2.entries[i].window;
-        CHECK(same);
-        CHECK(sliced.stepsUsed() == probe.stepsUsed());
+        ProbeSettings apart;
+        apart.tapFrames = 0;
+        WindowProbe old(taps, apart);
+        while (!old.run(g2, 1000000)) {}
+        auto const oldSet = old.result();
+        auto o = entryAt(oldSet, 100, true);
+        CHECK(o && o->early == 5 && o->late == 0);
+    });
+
+    test("window probe: a side that keeps coming back in line stops once the map can't use more", [&] {
+        std::vector<ProbeInput> taps = {pin(100, true), pin(101, false), pin(300, true), pin(301, false)};
+        RangeGame g, g2;
+        g.pressOk = g2.pressOk = {{60, 140}, {260, 340}};
+        g.releaseOk = g2.releaseOk = {{61, 141}, {261, 341}};
+        WindowProbe full(taps);
+        while (!full.run(g, 1000000)) {}
+        ProbeSettings capped;
+        capped.enoughShift = 12;
+        WindowProbe quick(taps, capped);
+        while (!quick.run(g2, 1000000)) {}
+        auto const a = full.result(), b = quick.result();
+        auto fa = entryAt(a, 100, true), fb = entryAt(b, 100, true);
+        CHECK(fa && fa->early == 16 && fa->late == 16);
+        CHECK(fb && fb->early == 12 && fb->late == 12);
+        CHECK(quick.stepsUsed() < full.stepsUsed());
     });
 
     test("window probe: a macro that dies stops with an error, keeping what it measured", [&] {
-        auto in = [](int64_t f, bool down) { ProbeInput p; p.frame = f; p.down = down; return p; };
-        std::vector<ProbeInput> inputs = {in(100, true), in(104, false), in(200, true), in(204, false), in(300, true), in(304, false)};
-        FakeGame g;
+        std::vector<ProbeInput> inputs = {pin(100, true), pin(104, false), pin(200, true), pin(204, false), pin(300, true), pin(304, false)};
+        RangeGame g;
         g.pressOk = {{98, 102}, {205, 210}, {300, 300}};   // the second press is recorded too early
         g.releaseOk = {{100, 120}, {200, 260}, {300, 320}};
         ProbeSettings ps;
@@ -786,28 +1015,40 @@ int main() {
         CHECK(probe.shortenedCount() == 1);
     });
 
-    test("window probe: level end counts as surviving; macro frames map onto game steps", [&] {
-        auto in = [](int64_t f, bool down) { ProbeInput p; p.frame = f; p.down = down; return p; };
-        FakeGame g;
+    test("window probe: level end counts as surviving; first frames come from a restart", [&] {
+        RangeGame g;
         g.pressOk = {{50, 52}};
         g.releaseOk = {{55, 1000}};
         g.endFrame = 70;
-        WindowProbe probe({in(50, true), in(56, false)});
+        WindowProbe probe({pin(50, true), pin(56, false)});
         while (!probe.run(g, 1000000)) {}
         CHECK(probe.error().empty());
         CHECK_NEAR(windowAt(probe.result(), 50, true), 3, 0);
         CHECK_NEAR(windowAt(probe.result(), 56, false), 18, 0);  // 55..72: tried up to +16, never dies
 
-        // inputs in the first frames have no room for a save before them
-        FakeGame g3;
+        // inputs in the first frames: no save before them, so each try restarts the level
+        RangeGame g3;
         g3.pressOk = {{0, 5}, {38, 42}};
         g3.releaseOk = {{1, 10}, {45, 60}};
-        WindowProbe early({in(1, true), in(3, false), in(40, true), in(50, false)});
+        WindowProbe early({pin(1, true), pin(3, false), pin(40, true), pin(50, false)});
         while (!early.run(g3, 1000000)) {}
         CHECK(early.error().empty());
-        CHECK(windowAt(early.result(), 1, true) < 0);
-        CHECK(windowAt(early.result(), 3, false) < 0);
+        CHECK_NEAR(windowAt(early.result(), 1, true), 6, 0);     // 0..5, its release (3) comes along
+        CHECK_NEAR(windowAt(early.result(), 3, false), 9, 0);    // 2..10
         CHECK_NEAR(windowAt(early.result(), 40, true), 5, 0);
+        CHECK(early.stats().restartSaves >= 2);
+
+        // restarts that land on frame 1: an input on frame 0 goes in with frame 1's
+        RangeGame g4;
+        g4.startAt = 1;
+        g4.pressOk = {{0, 5}, {38, 42}};
+        g4.releaseOk = {{1, 10}, {45, 60}};
+        WindowProbe late1({pin(0, true), pin(3, false), pin(40, true), pin(50, false)});
+        while (!late1.run(g4, 1000000)) {}
+        CHECK(late1.error().empty());
+        CHECK(windowAt(late1.result(), 0, true) >= 1);
+        CHECK_NEAR(windowAt(late1.result(), 3, false), 10, 0);   // 1..10
+        CHECK_NEAR(windowAt(late1.result(), 40, true), 5, 0);
 
         Macro m;
         m.fps = 360;
@@ -823,6 +1064,426 @@ int main() {
         m2 = m;
         m2.fps = 240;
         CHECK(macroHash(m) != macroHash(m2));
+    });
+
+    // wave: press 100, release 140, press 180, release 220. 9 units of room until frame 150, 3 after.
+    std::vector<ProbeInput> wave = {pin(100, true), pin(140, false), pin(180, true), pin(220, false)};
+    auto waveGame = [&](CorridorGame& g) {
+        g.margin = [](int64_t f) { return f < 150 ? 9.0 : 3.0; };
+        g.trace(wave, 600);
+    };
+
+    test("window probe: wave clicks out of line move the next clicks with them", [&] {
+        CorridorGame g;
+        waveGame(g);
+        WindowProbe probe(wave);
+        while (!probe.run(g, 1000000)) {}
+        CHECK(probe.error().empty());
+        auto set = probe.result();
+        CHECK(set.entries.size() == 4);
+        // a wave press d frames late puts the player 2d lower until the release is late too:
+        // 1 frame survives anyway (2 units off), 2..4 only with the release moved, 5 dies before it
+        auto p = entryAt(set, 100, true);
+        CHECK(p && p->early == 1 && p->late == 1 && p->earlyRealign == 4 && p->lateRealign == 4);
+        CHECK(p && p->window == 3);
+        for (int d : {-4, -3, -2, -1, 1, 2, 3, 4}) {
+            auto r = p ? p->realignFor(d) : nullptr;
+            CHECK(r && r->exact && r->shifts.size() == 1 && r->shifts[0].frame == 140 && !r->shifts[0].down && r->shifts[0].shift == d);
+        }
+        CHECK(p && !p->realignFor(5) && !p->realignFor(0));
+        // the release: one frame off survives (the next press realigns it), two die after frame 150
+        auto r = entryAt(set, 140, false);
+        CHECK(r && r->early == 1 && r->late == 1 && r->lateRealign == 1);
+        auto rr = r ? r->realignFor(1) : nullptr;
+        CHECK(rr && rr->exact && rr->shifts.size() == 1 && rr->shifts[0].frame == 180 && rr->shifts[0].down && rr->shifts[0].shift == 1);
+        CHECK(probe.stats().realigned >= 1 && probe.stats().drifting >= 1 && probe.stats().searchesFound >= 8);
+        CHECK(probe.stats().inexactLoads == 0);
+        // every realign really survives
+        bool allSurvive = true;
+        for (auto const& e : set.entries) {
+            for (auto const& re : e.realign) {
+                std::vector<std::pair<int64_t, int64_t>> mv = {{static_cast<int64_t>(e.frame), static_cast<int64_t>(e.frame) + re.offset}};
+                for (auto const& sh : re.shifts) mv.push_back({sh.frame, sh.frame + sh.shift});
+                if (!g.survives(wave, mv, 500)) allSurvive = false;
+            }
+        }
+        CHECK(allSurvive);
+
+        // the same in small slices
+        CorridorGame g2;
+        waveGame(g2);
+        WindowProbe sliced(wave);
+        while (!sliced.run(g2, 5)) {}
+        auto set2 = sliced.result();
+        bool same = set2.entries.size() == set.entries.size();
+        for (size_t i = 0; same && i < set.entries.size(); ++i) {
+            same = set.entries[i].early == set2.entries[i].early && set.entries[i].lateRealign == set2.entries[i].lateRealign
+                && set.entries[i].realign.size() == set2.entries[i].realign.size();
+        }
+        CHECK(same);
+
+        // the measured tables survive the cache file
+        auto bytesOut = writeMcw1(set);
+        auto back = parseFrameWindows(bytesOut, "x.mcw");
+        CHECK(back.ok && back.set.entries.size() == set.entries.size());
+        auto pb = back.ok ? entryAt(back.set, 100, true) : nullptr;
+        CHECK(pb && pb->early == 1 && pb->lateRealign == 4 && pb->realign.size() == p->realign.size());
+        auto rb = pb ? pb->realignFor(-3) : nullptr;
+        CHECK(rb && rb->exact && rb->shifts.size() == 1 && rb->shifts[0].shift == -3 && rb->shifts[0].frame == 140);
+        CHECK(back.ok && back.set.lookup(100.0 / 240.0, true, false, 0.004).value_or(0) == 3);
+    });
+
+    test("map + judge: measured sides and realign tables move the next notes", [&] {
+        CorridorGame g;
+        waveGame(g);
+        WindowProbe probe(wave);
+        while (!probe.run(g, 1000000)) {}
+        auto set = probe.result();
+        Macro m;
+        m.fps = 240;
+        for (auto const& in : wave) m.inputs.push_back({in.frame, in.button, in.player2, in.down});
+        GeneratorSettings gs;
+        gs.useSong = false;
+        gs.holdStyle = HoldStyle::HoldCircle;
+        auto map = generateBeatmap(m, &set, nullptr, gs);
+        CHECK(map.objects.size() == 2);
+        if (map.objects.size() != 2) return;
+        auto const& o = map.objects[0];
+        CHECK(o.isHold() && o.earlyFrames == 1 && o.lateFrames == 1 && o.windowSource == WindowSource::Imported);
+        CHECK(map.realignNotes == 2);
+        // the press 3 frames late: its own release moves 3 frames too
+        auto r3 = o.retimeFor(3, false);
+        CHECK(r3 && r3->exact && r3->shifts.size() == 1 && r3->shifts[0].object == 0 && r3->shifts[0].end);
+        CHECK(r3 && std::abs(r3->shifts[0].seconds - 3.0 / 240.0) < 1e-12);
+        // the release a frame early: the next press comes a frame early
+        auto rr = o.retimeFor(-1, true);
+        CHECK(rr && rr->shifts.size() == 1 && rr->shifts[0].object == 1 && !rr->shifts[0].end && rr->shifts[0].seconds < 0);
+        CHECK(!o.retimeFor(0, false) && !o.retimeFor(9, false));
+
+        JudgeSettings js;
+        js.requireAim = false;
+        Session ses;
+        ses.load(&map, js);
+        ses.press(0, o.time + 3.0 / 240.0, o.pos);
+        CHECK(ses.runtime(0).state == ObjectState::Holding && ses.realigns() == 1);
+        CHECK_NEAR(ses.endTimeOf(0), o.endTime + 3.0 / 240.0, 1e-9);
+        CHECK_NEAR(ses.localTime(0, ses.endTimeOf(0)), o.endTime, 1e-9);
+        ses.update(o.endTime + 1.0 / 240.0, {});
+        CHECK(ses.runtime(0).state == ObjectState::Holding);   // its end moved: still holding
+        ses.release(0, ses.endTimeOf(0));
+        CHECK(ses.runtime(0).state == ObjectState::Done && ses.runtime(0).result == Judgement::Great);
+        CHECK_NEAR(ses.timeOf(1), map.objects[1].time, 1e-12);  // released on its (moved) time: nothing else moves
+
+        // switched off: nothing moves
+        js.realign = false;
+        Session off;
+        off.load(&map, js);
+        off.press(0, o.time + 3.0 / 240.0, o.pos);
+        CHECK(off.realigns() == 0 && std::abs(off.endTimeOf(0) - o.endTime) < 1e-12);
+
+        // lopsided windows: 0 frames early, 6 late
+        FrameWindowSet lop;
+        lop.fps = 240;
+        FrameWindowEntry e;
+        e.frame = 100;
+        e.window = 7;
+        e.early = 0;
+        e.late = 6;
+        e.earlyRealign = 0;
+        e.lateRealign = 6;
+        lop.entries.push_back(e);
+        Macro tap;
+        tap.fps = 240;
+        tap.inputs = {{100, 1, false, true}, {101, 1, false, false}};
+        auto tapMap = generateBeatmap(tap, &lop, nullptr, gs);
+        CHECK(tapMap.objects.size() == 1);
+        if (tapMap.objects.empty()) return;
+        auto const& t = tapMap.objects[0];
+        CHECK(t.earlyFrames == 0 && t.lateFrames == 6 && t.w300 < t.w300Late && t.w50 < t.w50Late);
+        CHECK(t.hit300(-0.001) == t.w300 && t.hit300(0.001) == t.w300Late && t.lateLimit() == t.w50Late);
+        Session ts;
+        ts.load(&tapMap, js);
+        double const lateHit = t.time + (t.w300 + t.w300Late) / 2.0;   // a 300 late, would be a 100 early
+        ts.press(0, lateHit, t.pos);
+        CHECK(ts.runtime(0).result == Judgement::Great);
+    });
+
+    test("window probe: a side out of line goes on past enoughShift", [&] {
+        CorridorGame g, g2;
+        waveGame(g);
+        waveGame(g2);
+        WindowProbe full(wave);
+        while (!full.run(g, 1000000)) {}
+        ProbeSettings capped;
+        capped.enoughShift = 1;
+        WindowProbe quick(wave, capped);
+        while (!quick.run(g2, 1000000)) {}
+        auto const a = full.result(), b = quick.result();
+        bool same = a.entries.size() == b.entries.size();
+        for (size_t i = 0; same && i < a.entries.size(); ++i) {
+            same = a.entries[i].early == b.entries[i].early && a.entries[i].late == b.entries[i].late &&
+                   a.entries[i].realign.size() == b.entries[i].realign.size();
+        }
+        CHECK(same);   // a wave click moves the player for good: no side is in line, nothing is cut
+    });
+
+    test("window probe: a run out of line that dies later on narrows the window", [&] {
+        // the wave again, 9 units of room until frame 700 and 1.5 after: a click 1 frame off stays 2 units
+        // off for good (no new timings looked for here), so it survives the horizon and dies at 700
+        auto make = [&](CorridorGame& g) {
+            g.margin = [](int64_t f) { return f < 700 ? 9.0 : 1.5; };
+            g.trace(wave, 1400);
+        };
+        CorridorGame g1, g2;
+        make(g1);
+        make(g2);
+        ProbeSettings shortSight;
+        shortSight.refine = false;
+        shortSight.driftHorizon = 0;
+        ProbeSettings followed;
+        followed.refine = false;
+        WindowProbe a(wave, shortSight), b(wave, followed);
+        while (!a.run(g1, 1000000)) {}
+        while (!b.run(g2, 1000000)) {}
+        CHECK(a.error().empty() && b.error().empty());
+        auto const ra = a.result(), rb = b.result();
+        auto const* ea = entryAt(ra, 100, true);
+        auto const* eb = entryAt(rb, 100, true);
+        CHECK(ea && eb);
+        if (!ea || !eb) return;
+        CHECK(ea->early >= 1 && ea->late >= 1);   // looks fine within the horizon
+        CHECK(eb->early == 0 && eb->late == 0 && eb->earlyRealign == 0 && eb->lateRealign == 0);
+        CHECK(b.stats().driftChecks > 0 && b.stats().driftDeaths > 0 && a.stats().driftChecks == 0);
+        std::printf("    followed on: %zu checks, %zu died later, %lld steps (%lld without)\n", b.stats().driftChecks,
+            b.stats().driftDeaths, static_cast<long long>(b.stepsUsed()), static_cast<long long>(a.stepsUsed()));
+    });
+
+    test("window probe: spam the run doesn't need is left out, spam that matters stays", [&] {
+        // a wave on a floor at 90: six quick taps while it slides along it do nothing (it is back on
+        // the floor a frame later); then a climb through a tight gap with 1-frame let-gos, each of which matters
+        std::vector<ProbeInput> spam;
+        for (int k = 0; k < 6; ++k) {
+            spam.push_back(pin(30 + 4 * k, true));
+            spam.push_back(pin(31 + 4 * k, false));
+        }
+        spam.push_back(pin(100, true));
+        for (int k = 0; k < 4; ++k) {
+            spam.push_back(pin(110 + 4 * k, false));
+            spam.push_back(pin(111 + 4 * k, true));
+        }
+        spam.push_back(pin(140, false));
+        auto make = [&](CorridorGame& g) {
+            g.floor = 90.0;
+            g.margin = [](int64_t f) { return f >= 100 && f < 160 ? 1.5 : 9.0; };
+            g.trace(spam, 400);
+        };
+        CorridorGame g, g2;
+        make(g);
+        make(g2);
+        WindowProbe probe(spam);
+        while (!probe.run(g, 1000000)) {}
+        CHECK(probe.error().empty());
+        auto const set = probe.result();
+        size_t dropped = 0, kept = 0;
+        bool floorOnly = true;
+        for (auto const& e : set.entries) {
+            if (e.dropped) {
+                ++dropped;
+                floorOnly = floorOnly && e.frame < 60 && !e.known;
+            } else if (e.known) {
+                ++kept;
+            }
+        }
+        CHECK(dropped == 12 && floorOnly);
+        CHECK(kept == spam.size() - 12);
+        CHECK(probe.stats().thinned == 12 && probe.stats().thinTries > 0);
+        // the climb's let-gos are measured on the macro without the floor spam
+        auto const* dip = entryAt(set, 114, false);
+        CHECK(dip && dip->known && dip->hasSides());
+
+        // the cache keeps it, and the map leaves those inputs out
+        auto bytes = writeMcw1(set);
+        auto back = parseFrameWindows(bytes, "x.mcw");
+        CHECK(back.ok);
+        size_t backDropped = 0;
+        for (auto const& e : back.set.entries) backDropped += e.dropped && !e.known;
+        CHECK(backDropped == 12);
+        Macro m;
+        m.fps = 240;
+        for (auto const& in : spam) m.inputs.push_back({in.frame, 1, false, in.down});
+        GeneratorSettings gs;
+        Beatmap with = generateBeatmap(m, &back.set, nullptr, gs);
+        Beatmap without = generateBeatmap(m, nullptr, nullptr, gs);
+        CHECK(with.thinnedInputs == 12);
+        CHECK(with.objects.size() + 6 == without.objects.size());
+
+        // switched off: nothing is left out
+        ProbeSettings off;
+        off.thin = false;
+        WindowProbe all(spam, off);
+        while (!all.run(g2, 1000000)) {}
+        auto const allSet = all.result();
+        CHECK(std::none_of(allSet.entries.begin(), allSet.entries.end(), [](auto const& e) { return e.dropped; }));
+        std::printf("    spam: %zu tries, %zu inputs left out, %lld steps of %lld\n", probe.stats().thinTries, probe.stats().thinned,
+            static_cast<long long>(probe.stats().thinSteps), static_cast<long long>(probe.stepsUsed()));
+    });
+
+    test("window probe: loads that aren't exact fall back to replays of the save", [&] {
+        CorridorGame exact;
+        waveGame(exact);
+        WindowProbe a(wave);
+        while (!a.run(exact, 1000000)) {}
+
+        // a little off on every load, the same each time: compared with a replay of the save
+        CorridorGame noisy;
+        waveGame(noisy);
+        noisy.loadNoise = 1e-7;
+        WindowProbe b(wave);
+        while (!b.run(noisy, 1000000)) {}
+        CHECK(b.error().empty());
+        CHECK(b.stats().inexactLoads > 0 && b.stats().localReferences > 0);
+        // a different amount each time: plain windows only
+        CorridorGame random;
+        waveGame(random);
+        random.loadNoise = 1e-8;
+        random.randomNoise = true;
+        WindowProbe c(wave);
+        while (!c.run(random, 1000000)) {}
+        CHECK(c.error().empty());
+        auto sa = a.result(), sb = b.result(), sc = c.result();
+        CHECK(sa.entries.size() == sb.entries.size() && sa.entries.size() == sc.entries.size());
+        bool same = true, samePlain = true;
+        for (size_t i = 0; i < std::min({sa.entries.size(), sb.entries.size(), sc.entries.size()}); ++i) {
+            auto const &x = sa.entries[i], &y = sb.entries[i], &z = sc.entries[i];
+            same = same && x.early == y.early && x.late == y.late && x.lateRealign == y.lateRealign && x.realign.size() == y.realign.size();
+            samePlain = samePlain && x.early == z.early && x.late == z.late;
+        }
+        CHECK(same);
+        CHECK(samePlain);
+        if (!samePlain)
+            for (size_t i = 0; i < std::min(sa.entries.size(), sc.entries.size()); ++i)
+                std::printf("    %g %d: exact %d/%d  random %d/%d\n", sa.entries[i].frame, sa.entries[i].down, sa.entries[i].early,
+                    sa.entries[i].late, sc.entries[i].early, sc.entries[i].late);
+
+        // right after the load it matches, 30 frames on it doesn't: caught where a try dies or drifts
+        CorridorGame late;
+        waveGame(late);
+        late.lateNoise = 1e-6;
+        WindowProbe d(wave);
+        while (!d.run(late, 1000000)) {}
+        CHECK(d.error().empty());
+        CHECK(d.stats().lateMismatches > 0 && d.stats().localReferences > 0);
+        auto sd = d.result();
+        bool sameLate = sa.entries.size() == sd.entries.size();
+        for (size_t i = 0; sameLate && i < sa.entries.size(); ++i) {
+            auto const &x = sa.entries[i], &y = sd.entries[i];
+            sameLate = x.early == y.early && x.late == y.late && x.earlyRealign == y.earlyRealign &&
+                       x.lateRealign == y.lateRealign && x.realign.size() == y.realign.size();
+        }
+        CHECK(sameLate);
+        std::printf("    late load error: %zu caught, %lld check steps of %lld (exact game: %lld)\n", d.stats().lateMismatches,
+            static_cast<long long>(d.stats().checkSteps), static_cast<long long>(d.stepsUsed()), static_cast<long long>(a.stepsUsed()));
+    });
+
+    test("window probe: a cube jump comes back in line when it lands, so tries stop early", [&] {
+        std::vector<ProbeInput> cube = {pin(100, true), pin(104, false), pin(300, true), pin(304, false)};
+        auto setup = [&](CorridorGame& g) {
+            g.modeAt = [](int64_t) { return CorridorGame::Mode::Cube; };
+            g.margin = [](int64_t f) { return (f >= 101 && f < 106) || (f >= 301 && f < 306) ? 6.0 : 1e9; };
+            g.trace(cube, 800);
+        };
+        CorridorGame g;
+        setup(g);
+        WindowProbe probe(cube);
+        while (!probe.run(g, 1000000)) {}
+        CHECK(probe.error().empty());
+        auto set = probe.result();
+        auto p = entryAt(set, 100, true);
+        CHECK(p && p->early == 1 && p->late == 1 && p->realign.empty());
+        CHECK(probe.stats().aligned >= 2 && probe.stats().drifting == 0);
+
+        // the old way (each try runs its full length) gives the same windows, for more work
+        CorridorGame g2;
+        setup(g2);
+        ProbeSettings plain;
+        plain.compare = false;
+        WindowProbe slow(cube, plain);
+        while (!slow.run(g2, 1000000)) {}
+        auto set2 = slow.result();
+        bool same = set2.entries.size() == set.entries.size();
+        for (size_t i = 0; same && i < set.entries.size(); ++i) same = set.entries[i].window == set2.entries[i].window;
+        CHECK(same);
+        CHECK(probe.stepsUsed() * 2 < slow.stepsUsed());
+    });
+
+    test("window probe: ship clicks get realigned timings that survive", [&] {
+        std::vector<ProbeInput> ship = {pin(100, true), pin(130, false), pin(160, true), pin(190, false), pin(220, true), pin(250, false)};
+        CorridorGame g;
+        g.modeAt = [](int64_t) { return CorridorGame::Mode::Ship; };
+        g.margin = [](int64_t) { return 6.0; };
+        g.trace(ship, 700);
+        ProbeSettings holds;
+        holds.tapFrames = 0;   // press and release are notes of their own here (a hold), not one tap
+        WindowProbe probe(ship, holds);
+        while (!probe.run(g, 1000000)) {}
+        CHECK(probe.error().empty());
+        auto set = probe.result();
+        CHECK(set.entries.size() == 6);
+        auto p = entryAt(set, 100, true);
+        CHECK(p && p->lateRealign >= p->late && p->earlyRealign >= p->early);
+        CHECK(p && !p->realign.empty());
+        size_t entries = 0;
+        bool allSurvive = true, sideOk = true;
+        for (auto const& e : set.entries) {
+            sideOk = sideOk && e.earlyRealign >= e.early && e.lateRealign >= e.late;
+            for (auto const& re : e.realign) {
+                ++entries;
+                std::vector<std::pair<int64_t, int64_t>> mv = {{static_cast<int64_t>(e.frame), static_cast<int64_t>(e.frame) + re.offset}};
+                for (auto const& sh : re.shifts) mv.push_back({sh.frame, sh.frame + sh.shift});
+                if (!g.survives(ship, mv, 600)) allSurvive = false;
+            }
+        }
+        CHECK(entries > 0 && allSurvive && sideOk);
+        std::printf("    ship: %zu realign entries, press 100: %d/%d plain, %d/%d realigned, %lld steps\n", entries,
+            p ? p->early : -1, p ? p->late : -1, p ? p->earlyRealign : -1, p ? p->lateRealign : -1,
+            static_cast<long long>(probe.stepsUsed()));
+    });
+
+    test("window probe: held buttons are saved, so clicks under a long hold are measured", [&] {
+        // button 3 (move right) held for 6 seconds while jumping
+        std::vector<ProbeInput> held = {pin(5, true, 3), pin(600, true), pin(640, false), pin(900, true), pin(940, false), pin(1500, false, 3)};
+        auto setup = [&](CorridorGame& g) {
+            g.margin = [](int64_t) { return 9.0; };
+            g.trace(held, 2000);
+        };
+        CorridorGame g;
+        setup(g);
+        WindowProbe probe(held);
+        while (!probe.run(g, 1000000)) {}
+        CHECK(probe.error().empty());
+        CHECK(probe.measuredCount() == 6);
+        CHECK(g.heldSavesTaken > 0 && probe.stats().heldSaves >= 5 && probe.stats().inexactLoads == 0);
+        auto heldSet = probe.result();
+        auto j = entryAt(heldSet, 600, true);
+        CHECK(j && j->early >= 1 && j->late >= 1);
+
+        // without held saves only what has a clean save close enough is measured
+        CorridorGame g2;
+        setup(g2);
+        g2.heldSaves = false;
+        WindowProbe p2(held);
+        while (!p2.run(g2, 1000000)) {}
+        CHECK(p2.measuredCount() == 1 && g2.heldSavesTaken == 0);
+
+        // held saves that don't really hold: noticed, measured anyway, then dropped
+        CorridorGame g3;
+        setup(g3);
+        g3.dropHeldOnLoad = true;
+        WindowProbe p3(held);
+        while (!p3.run(g3, 1000000)) {}
+        CHECK(p3.error().empty());
+        CHECK(p3.stats().inexactLoads >= 3 && p3.stats().heldSavesDropped);
+        CHECK(p3.measuredCount() >= 3);
     });
 
     std::printf("\n%d checks, %d failures\n", g_checks, g_failures);

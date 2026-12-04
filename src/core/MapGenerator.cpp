@@ -32,6 +32,13 @@ Vec2 HitObject::positionAt(double t) const {
     return path[i - 1] + (path[i] - path[i - 1]) * f;
 }
 
+Retime const* HitObject::retimeFor(int frames, bool release) const {
+    for (auto const& r : release ? releaseRetime : retime) {
+        if (r.offset == frames) return &r;
+    }
+    return nullptr;
+}
+
 Vec2 HitObject::endPosition() const {
     if (!isSlider() || path.empty()) return pos;
     return repeats % 2 == 0 ? path.back() : path.front();
@@ -55,7 +62,10 @@ std::string Beatmap::summary() const {
     }
     ss << ", layout " << layoutDifficulty;
     if (songNotes) ss << ", " << songNotes << " song notes";
-    ss << ". Windows: " << importedWindows << " from frame data, " << estimatedWindows << " estimated.";
+    ss << ". Windows: " << importedWindows << " from frame data, " << estimatedWindows << " estimated";
+    if (realignNotes) ss << ", " << realignNotes << " move the next notes when hit off";
+    ss << ".";
+    if (thinnedInputs) ss << " Left out " << thinnedInputs << " spam inputs the run doesn't need.";
     if (songUsed && bpm > 0) ss << " Song: ~" << static_cast<int>(std::lround(bpm)) << " BPM.";
     return ss.str();
 }
@@ -243,7 +253,28 @@ Beatmap generateBeatmap(Macro const& macro, FrameWindowSet const* windows, SongA
     }
 
     // ---------------------------------------------------------------- notes
-    auto clicks = extractClicks(macro, s);
+    // inputs the measuring found the run doesn't need (bot spam on wave / ship): left out
+    Macro thinned;
+    Macro const* src = &macro;
+    if (windows && s.useFrameWindows && windows->fps > 0) {
+        std::vector<FrameWindowEntry const*> drops;
+        for (auto const& e : windows->entries) if (e.dropped) drops.push_back(&e);
+        if (!drops.empty()) {
+            thinned = macro;
+            double const half = 0.5 / windows->fps;
+            std::erase_if(thinned.inputs, [&](MacroInput const& in) {
+                if (in.button != 1) return false;
+                double const t = static_cast<double>(in.frame) / fps;
+                for (auto const* e : drops) {
+                    if (e->down == in.down && e->player2 == in.player2 && std::abs(e->frame / windows->fps - t) < half) return true;
+                }
+                return false;
+            });
+            map.thinnedInputs = macro.inputs.size() - thinned.inputs.size();
+            src = &thinned;
+        }
+    }
+    auto clicks = extractClicks(*src, s);
     if (useSong && s.songNotes) addSongNotes(clicks, *song, s, fps);
     if (clicks.empty()) return map;
 
@@ -295,6 +326,7 @@ Beatmap generateBeatmap(Macro const& macro, FrameWindowSet const* windows, SongA
 
     auto& objs = map.objects;
     objs.reserve(clicks.size());
+    std::vector<FrameWindowEntry const*> headEntries(clicks.size(), nullptr), endEntries(clicks.size(), nullptr);
     for (size_t i = 0; i < clicks.size(); ++i) {
         auto const& c = clicks[i];
         HitObject o;
@@ -320,8 +352,9 @@ Beatmap generateBeatmap(Macro const& macro, FrameWindowSet const* windows, SongA
         if (c.fromSong) {
             o.windowSource = WindowSource::Song;
         } else if (s.useFrameWindows && windows) {
-            frames = windows->lookup(c.time, true, c.player2, tolerance);
-            if (frames) {
+            if (auto const* e = windows->lookupEntry(c.time, true, c.player2, tolerance)) {
+                frames = e->window;
+                headEntries[i] = e;
                 o.windowSource = WindowSource::Imported;
                 o.windowFps = windowFps;
                 ++map.importedWindows;
@@ -335,7 +368,19 @@ Beatmap generateBeatmap(Macro const& macro, FrameWindowSet const* windows, SongA
         }
         if (frames) {
             o.frameWindow = *frames;
-            o.w300 = scaled300(*frames / o.windowFps);
+            auto const* e = headEntries[i];
+            if (e && e->hasSides()) {
+                // measured: each side gets its own windows (a click that can be 6 frames late but
+                // 0 early is judged that way), as if it were a window that wide both ways
+                o.earlyFrames = static_cast<int>(std::lround(e->early * 240.0 / o.windowFps));
+                o.lateFrames = static_cast<int>(std::lround(e->late * 240.0 / o.windowFps));
+                o.w300 = scaled300((2.0 * e->early + 1.0) / o.windowFps);
+                o.w300Late = scaled300((2.0 * e->late + 1.0) / o.windowFps);
+                o.w100Late = o.w300Late * 1.75;
+                o.w50Late = o.w300Late * 2.5;
+            } else {
+                o.w300 = scaled300(*frames / o.windowFps);
+            }
             o.w100 = o.w300 * 1.75;
             o.w50 = o.w300 * 2.5;
         } else {
@@ -347,11 +392,17 @@ Beatmap generateBeatmap(Macro const& macro, FrameWindowSet const* windows, SongA
 
         if (o.isLong()) {
             ++(o.isSlider() ? map.sliders : map.holds);
-            std::optional<double> rel;
-            if (s.useFrameWindows && windows) rel = windows->lookup(c.endTime, false, c.player2, tolerance);
+            FrameWindowEntry const* rel = nullptr;
+            if (s.useFrameWindows && windows) rel = windows->lookupEntry(c.endTime, false, c.player2, tolerance);
             if (rel) {
+                endEntries[i] = rel;
                 o.judgeRelease = true;
-                o.releaseWindow = scaled300(*rel / windowFps) * 2.5;
+                if (rel->hasSides()) {
+                    o.releaseWindow = scaled300((2.0 * rel->early + 1.0) / windowFps) * 2.5;
+                    o.releaseWindowLate = scaled300((2.0 * rel->late + 1.0) / windowFps) * 2.5;
+                } else {
+                    o.releaseWindow = scaled300(rel->window / windowFps) * 2.5;
+                }
             } else {
                 o.releaseWindow = std::max(o.w50, 0.12);
             }
@@ -365,6 +416,63 @@ Beatmap generateBeatmap(Macro const& macro, FrameWindowSet const* windows, SongA
             if (tempo) o.beat = song->beatPosition(st);
         }
         objs.push_back(std::move(o));
+    }
+
+    // ---------------------------------------------------------------- realign tables
+    // A measured click that lands off moves the same player's next inputs; find the notes those
+    // inputs became (by time), so the judge can move them while playing.
+    if (s.realignNotes && windows) {
+        struct Mark {
+            double time;
+            uint32_t object;
+            bool end;
+        };
+        std::vector<Mark> marks[2];   // per player, sorted by time
+        for (size_t i = 0; i < objs.size(); ++i) {
+            auto const& o = objs[i];
+            if (o.fromSong) continue;
+            marks[o.player2 ? 1 : 0].push_back({o.time, static_cast<uint32_t>(i), false});
+            if (o.isLong()) marks[o.player2 ? 1 : 0].push_back({o.endTime, static_cast<uint32_t>(i), true});
+        }
+        for (auto& m : marks) {
+            std::stable_sort(m.begin(), m.end(), [](Mark const& a, Mark const& b) { return a.time < b.time; });
+        }
+        auto find = [&](bool player2, double time, bool end) -> std::optional<uint32_t> {
+            auto const& m = marks[player2 ? 1 : 0];
+            auto it = std::lower_bound(m.begin(), m.end(), time - tolerance, [](Mark const& a, double t) { return a.time < t; });
+            std::optional<uint32_t> best;
+            double bestDist = 1e300;
+            for (; it != m.end() && it->time <= time + tolerance; ++it) {
+                if (it->end != end) continue;
+                double dist = std::abs(it->time - time);
+                if (dist < bestDist) { bestDist = dist; best = it->object; }
+            }
+            return best;
+        };
+        auto build = [&](FrameWindowEntry const* e, size_t self, bool release) {
+            std::vector<Retime> out;
+            if (!e) return out;
+            double const clickTime = release ? objs[self].endTime : objs[self].time;
+            for (auto const& r : e->realign) {
+                Retime rt;
+                rt.offset = static_cast<int>(std::lround(r.offset * 240.0 / windowFps));
+                rt.exact = r.exact;
+                for (auto const& sh : r.shifts) {
+                    double const t = static_cast<double>(sh.frame) / windowFps;
+                    if (t <= clickTime - tolerance) continue;
+                    auto target = find(objs[self].player2, t, !sh.down);
+                    if (!target) continue;
+                    rt.shifts.push_back({*target, !sh.down, static_cast<double>(sh.shift) / windowFps});
+                }
+                if (!rt.shifts.empty()) out.push_back(std::move(rt));
+            }
+            return out;
+        };
+        for (size_t i = 0; i < objs.size(); ++i) {
+            objs[i].retime = build(headEntries[i], i, false);
+            if (objs[i].isLong()) objs[i].releaseRetime = build(endEntries[i], i, true);
+            if (!objs[i].retime.empty() || !objs[i].releaseRetime.empty()) ++map.realignNotes;
+        }
     }
 
     // ---------------------------------------------------------------- combos

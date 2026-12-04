@@ -1,5 +1,6 @@
 #include "Measure.hpp"
 
+#include "Config.hpp"
 #include "Eclipse.hpp"
 #include "Game.hpp"
 #include "../core/WindowProbe.hpp"
@@ -21,7 +22,9 @@
 #include <fmod.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <chrono>
+#include <cstring>
 #include <memory>
 #include <type_traits>
 #include <utility>
@@ -40,7 +43,9 @@ using Clock = std::chrono::steady_clock;
 // physics state (slope / collision bookkeeping, dash, forces...). Bots work around that in
 // practice mode by copying those fields themselves when a checkpoint is made and putting them
 // back after it loads; this does the same, so a replay from a save continues exactly like the
-// run it was saved from. Only plain values: GD restores the containers and the game mode.
+// run it was saved from. Plain values, plus the held buttons (m_holdingButtons, m_jumpBuffered,
+// m_holdingLeft / Right): putting those back is what lets a save be taken while a button is
+// held, without the side effects of pressing it again. GD restores the game mode itself.
 
 #define MC_PLAYER_FIELDS(X)                                                                         \
     X(m_positionX) X(m_positionY) X(m_unmodifiedPositionX) X(m_unmodifiedPositionY) X(m_position)    \
@@ -49,18 +54,18 @@ using Clock = std::chrono::steady_clock;
     X(m_yVelocity) X(m_fallSpeed) X(m_yVelocityBeforeSlope) X(m_groundYVelocity) X(m_yVelocityRelated) \
     X(m_wasTeleported) X(m_fixGravityBug) X(m_reverseSync) X(m_reverseCooldown) X(m_maybeReverseSpeed) \
     X(m_reverseSyncStep)                                                                            \
-    X(m_dashX) X(m_dashY) X(m_dashAngle) X(m_dashStartTime) X(m_isDashing) X(m_dashFireFrame)        \
+    X(m_dashX) X(m_dashY) X(m_dashAngle) X(m_dashStartTime) X(m_isDashing) X(m_dashRing) X(m_dashFireFrame)        \
     X(m_slopeStartTime) X(m_slopeEndTime) X(m_slopeAngle) X(m_slopeAngleRadians) X(m_slopeRotation)  \
     X(m_slopeSlidingMaybeRotated) X(m_slopeCenterOffset) X(m_slopeIsDownhill) X(m_slopeVelocity)     \
     X(m_currentSlopeYVelocity) X(m_lastSlopeSnapY) X(m_lastSlopeSnapOffset)                         \
     X(m_lastSlopeSnapAtFarEdge) X(m_lastSlopeSnapAtNearEdge) X(m_slopeResnapped)                    \
     X(m_isOnSlope) X(m_wasOnSlope) X(m_isCollidingWithSlope) X(m_collidingWithSlopeId)              \
-    X(m_noPotentialSlope) X(m_currentPotentialSlope) X(m_currentSlope) X(m_currentSlope2)           \
+    X(m_noPotentialSlope) X(m_currentPotentialSlope) X(m_currentSlope) X(m_currentSlope2) X(m_potentialSlopeMap)           \
     X(m_isCurrentSlopeTop)                                                                          \
     X(m_lastCollisionBottom) X(m_lastCollisionTop) X(m_lastCollisionLeft) X(m_lastCollisionRight)   \
     X(m_prevCollisionBottom) X(m_prevCollisionTop) X(m_collidedTopMinY) X(m_collidedBottomMaxY)     \
     X(m_collidedLeftMaxX) X(m_collidedRightMinX) X(m_collidingBetweenSteps) X(m_maybeIsColliding)   \
-    X(m_collidedObject) X(m_lastGroundObject) X(m_preLastGroundObject) X(m_collidingWithLeft)       \
+    X(m_collidedObject) X(m_lastGroundObject) X(m_maybeLastGroundObject) X(m_preLastGroundObject) X(m_collidingWithLeft)       \
     X(m_collidingWithRight) X(m_objectSnappedTo) X(m_snapDistance) X(m_lastActivatedPortal)         \
     X(m_scaleXRelated2) X(m_scaleXRelated3) X(m_scaleXRelated4) X(m_scaleXRelated5)                 \
     X(m_isBallRotating) X(m_ballSpinning) X(m_ballRollSpeed) X(m_rotationSpeed) X(m_rotateSpeed)    \
@@ -85,7 +90,8 @@ using Clock = std::chrono::steady_clock;
     X(m_platformXMove) X(m_hasPlatformMomentum) X(m_platformMomentum) X(m_forcedSlopeSlide)         \
     X(m_isSliding) X(m_slopeSpeedBonus) X(m_platformRideTime) X(m_slopeJumpCount)                   \
     X(m_slopeJumpResetTime) X(m_changedDirectionsTime) X(m_isMoving) X(m_forcedSlideLeft)           \
-    X(m_forcedSlideRight) X(m_lastSlideLeft) X(m_slideSlopeAngle)
+    X(m_forcedSlideRight) X(m_lastSlideLeft) X(m_slideSlopeAngle)                                   \
+    X(m_jumpBuffered) X(m_holdingButtons) X(m_touchedRings)
 
 template <class T>
 using Field = std::remove_cvref_t<T>;
@@ -121,18 +127,34 @@ struct LayerSnapshot {
     GameObject* collision1 = nullptr;
     GameObject* collision2 = nullptr;
     int currentStep = 0;
+    unsigned int progress = 0;
+    double levelTime = 0.0;
 
     void capture(PlayLayer* l) {
         collision1 = l->m_player1CollisionBlock;
         collision2 = l->m_player2CollisionBlock;
         currentStep = l->m_currentStep;
+        progress = l->m_gameState.m_currentProgress;
+        levelTime = l->m_gameState.m_levelTime;
     }
     void apply(PlayLayer* l) const {
         l->m_player1CollisionBlock = collision1;
         l->m_player2CollisionBlock = collision2;
         l->m_currentStep = currentStep;
+        l->m_gameState.m_currentProgress = progress;   // the frame counter, in case the checkpoint rounds it
+        l->m_gameState.m_levelTime = levelTime;
     }
 };
+
+/// One save: a practice checkpoint (GD's own state) plus what it leaves out.
+struct Slot {
+    Ref<CheckpointObject> checkpoint;
+    PlayerSnapshot player1, player2;
+    LayerSnapshot layerState;
+    bool held[4][2] = {};
+};
+
+constexpr int kMaxSlots = 4;
 
 // ------------------------------------------------------------------ the game, as the probe sees it
 
@@ -175,29 +197,98 @@ public:
         return true;
     }
 
-    bool save() override {
+    // The player's state, for comparing a replay with the macro's own run: positions and
+    // velocities (scaled so a difference reads as units off over a few frames), and a hash of
+    // the discrete state (game mode, gravity, size, speed, ground, held buttons).
+    mc::Fingerprint fingerprint() const override {
+        mc::Fingerprint fp;
+        uint64_t h = 1469598103934665603ull;
+        auto mix = [&](uint64_t v) {
+            h ^= v;
+            h *= 1099511628211ull;
+        };
+        auto bits = [](float f) {
+            uint32_t u = 0;
+            std::memcpy(&u, &f, sizeof(u));
+            return static_cast<uint64_t>(u);
+        };
+        auto flag = [](bool b, int shift) { return static_cast<uint64_t>(b ? 1 : 0) << shift; };
+        auto player = [&](PlayerObject* p, size_t at) {
+            if (!p) return;
+            fp.values[at] = p->m_positionX;
+            fp.values[at + 1] = p->m_positionY;
+            fp.values[at + 2] = p->m_yVelocity * 2.0;
+            fp.values[at + 3] = p->m_platformerXVelocity * 2.0;
+            mix(flag(p->m_isShip, 0) | flag(p->m_isBird, 1) | flag(p->m_isBall, 2) | flag(p->m_isDart, 3)
+                | flag(p->m_isRobot, 4) | flag(p->m_isSpider, 5) | flag(p->m_isSwing, 6) | flag(p->m_isUpsideDown, 7)
+                | flag(p->m_isOnGround, 8) | flag(p->m_isDashing, 9) | flag(p->m_isSideways, 10)
+                | flag(p->m_isGoingLeft, 11) | flag(p->m_isPlatformer, 12));
+            mix(bits(p->m_vehicleSize));
+            mix(bits(p->m_playerSpeed));
+            for (auto const& [button, down] : p->m_holdingButtons) {
+                if (down) mix(0x100u + static_cast<uint64_t>(button));
+            }
+        };
+        player(layer->m_player1, 0);
+        bool const dual = layer->m_gameState.m_isDualMode;
+        mix(dual ? 2 : 1);
+        if (dual) player(layer->m_player2, 4);
+        fp.hash = h;
+        return fp;
+    }
+
+    bool keepsHeldButtons() const override { return true; }
+    int maxSlots() const override { return kMaxSlots; }
+
+    /// From the very start, nothing held.
+    bool restart() override {
+        m_slots.clear();
         layer->removeAllCheckpoints();
+        layer->resetLevel();
+        settle();
+        for (auto p : {layer->m_player1, layer->m_player2}) {
+            if (!p) continue;
+            p->m_holdingButtons.clear();
+            p->m_jumpBuffered = false;
+            p->m_holdingLeft = false;
+            p->m_holdingRight = false;
+        }
+        std::memset(m_held, 0, sizeof(m_held));
+        return true;
+    }
+
+    bool save(int slot) override {
+        if (slot < 0 || slot >= kMaxSlots) {
+            fault = "too many saves at once";
+            return false;
+        }
+        dropFrom(slot);
         CheckpointObject* checkpoint = layer->createCheckpoint();
         if (!checkpoint) {
             fault = "GD did not make a checkpoint";
             return false;
         }
         layer->storeCheckpoint(checkpoint);
-        m_checkpoint = checkpoint;
-        m_player1.capture(layer->m_player1);
-        if (layer->m_gameState.m_isDualMode) m_player2.capture(layer->m_player2);
-        else m_player2.valid = false;
-        m_layerState.capture(layer);
-        m_savedRaw = rawFrame();
+        Slot sl;
+        sl.checkpoint = checkpoint;
+        sl.player1.capture(layer->m_player1);
+        if (layer->m_gameState.m_isDualMode) sl.player2.capture(layer->m_player2);
+        sl.layerState.capture(layer);
+        std::memcpy(sl.held, m_held, sizeof(m_held));
+        m_slots.push_back(std::move(sl));
         return true;
     }
 
-    bool load() override {
-        if (!m_checkpoint) return false;
-        releaseHeld();
-        // GD may have placed checkpoints of its own (auto checkpoints): keep only ours, last
+    bool load(int slot) override {
+        if (slot < 0 || slot >= static_cast<int>(m_slots.size())) {
+            fault = "a save went missing";
+            return false;
+        }
+        m_slots.resize(static_cast<size_t>(slot) + 1);
+        auto const& sl = m_slots.back();
+        // GD may have placed checkpoints of its own (auto checkpoints): ours must be the last
         auto checkpoints = layer->m_checkpointArray;
-        while (checkpoints && checkpoints->count() > 0 && checkpoints->lastObject() != m_checkpoint.data()) {
+        while (checkpoints && checkpoints->count() > 0 && checkpoints->lastObject() != sl.checkpoint.data()) {
             layer->removeCheckpoint(false);
         }
         if (!checkpoints || checkpoints->count() == 0) {
@@ -205,18 +296,18 @@ public:
             return false;
         }
         layer->resetLevel();   // practice mode: back to the last checkpoint
+        settle();
         if (m_loads < 3 && layer->m_player1) {
             log::debug("measure: load {} -> frame {} (saved {}), GD's checkpoint is off by x {:.6f} y {:.6f}",
-                m_loads, rawFrame(), m_savedRaw, layer->m_player1->m_positionX - m_player1.m_positionX,
-                layer->m_player1->m_positionY - m_player1.m_positionY);
+                m_loads, rawFrame(), sl.layerState.progress / 2, layer->m_player1->m_positionX - sl.player1.m_positionX,
+                layer->m_player1->m_positionY - sl.player1.m_positionY);
         }
-        m_player1.apply(layer->m_player1);
-        if (m_player2.valid) m_player2.apply(layer->m_player2);
-        m_layerState.apply(layer);
+        // the fields GD leaves out or rounds, and the held buttons, as they were
+        sl.player1.apply(layer->m_player1);
+        if (sl.player2.valid) sl.player2.apply(layer->m_player2);
+        sl.layerState.apply(layer);
+        std::memcpy(m_held, sl.held, sizeof(m_held));
         ++m_loads;
-        deadFlag = false;
-        finishedFlag = false;
-        m_pending.clear();
         return true;
     }
 
@@ -255,17 +346,8 @@ public:
         m_pending.clear();
     }
 
-    void releaseHeld() {
-        for (int b = 1; b <= 3; ++b) {
-            for (int p = 0; p < 2; ++p) {
-                if (!m_held[b][p]) continue;
-                send(false, b, p == 1);
-            }
-        }
-    }
-
-    void clearCheckpoint() {
-        m_checkpoint = nullptr;
+    void clearSlots() {
+        m_slots.clear();
     }
 
 private:
@@ -277,11 +359,26 @@ private:
     std::vector<mc::ProbeInput> m_pending;
     int64_t m_pendingFrame = 0;
     bool m_held[4][2] = {};
-    Ref<CheckpointObject> m_checkpoint;
-    PlayerSnapshot m_player1, m_player2;
-    LayerSnapshot m_layerState;
-    int64_t m_savedRaw = -1;
+    std::vector<Slot> m_slots;
     int m_loads = 0;
+
+    /// After a reset: no stale inputs queued, alive.
+    void settle() {
+        layer->m_queuedButtons.clear();
+        deadFlag = false;
+        finishedFlag = false;
+        m_pending.clear();
+    }
+
+    /// Drop our saves from `slot` up, and any checkpoint GD placed above the ones we keep.
+    void dropFrom(int slot) {
+        if (static_cast<int>(m_slots.size()) > slot) m_slots.resize(static_cast<size_t>(slot));
+        CheckpointObject* keep = m_slots.empty() ? nullptr : m_slots.back().checkpoint.data();
+        auto checkpoints = layer->m_checkpointArray;
+        while (checkpoints && checkpoints->count() > 0 && checkpoints->lastObject() != keep) {
+            layer->removeCheckpoint(false);
+        }
+    }
 
     // One physics step: no carried-over time, dt = one 240 TPS step at the current time warp
     // (GD shortens steps under time warp). GD skips a few updates after a reset (m_resumeTimer).
@@ -332,6 +429,7 @@ struct Run {
     int clicks = 0;
     bool wasMuted = false;
     bool muted = false;
+    std::vector<Ref<GameObject>> deco;   // left out of the level's sections while measuring
     // cover
     Ref<CCLayerColor> cover;
     CCLabelBMFont* detail = nullptr;
@@ -388,7 +486,7 @@ void showCover(Run& run) {
     run.barFill->setPosition(barBack->getPosition());
     cover->addChild(run.barFill);
 
-    auto hint = CCLabelBMFont::create("Each click is replayed a frame early and late until it dies.  Pause to cancel.", "chatFont.fnt");
+    auto hint = CCLabelBMFont::create("Each click is replayed earlier and later until it dies; when it lands off, the next clicks are moved to match.  Pause to cancel.", "chatFont.fnt");
     hint->setScale(0.6f);
     hint->setColor({170, 170, 180});
     hint->setPosition({win.width / 2.f, win.height / 2.f - 50.f});
@@ -413,8 +511,37 @@ void updateCover(Run& run) {
         eta = left >= 90.0 ? fmt::format("  -  about {:.0f} min left", left / 60.0)
                            : fmt::format("  -  about {:.0f} s left", std::max(1.0, left));
     }
-    run.detail->setString(fmt::format("click {} of {}{}", std::min(probe.testedCount() + 1, probe.targetCount()),
-        probe.targetCount(), eta).c_str());
+    if (probe.recordingBaseline()) {
+        run.detail->setString(fmt::format("playing the macro once{}", eta).c_str());
+    } else if (probe.thinning()) {
+        run.detail->setString(fmt::format("leaving out spam the run doesn't need{}", eta).c_str());
+    } else {
+        run.detail->setString(fmt::format("click {} of {}{}", std::min(probe.testedCount() + 1, probe.targetCount()),
+            probe.targetCount(), eta).c_str());
+    }
+}
+
+/// Decoration with no groups: no trigger can move it or point at it, and it never touches the player,
+/// so taking it out of the level's sections can't change the run. GD's per-update passes over the
+/// objects near the player (visibility, colours, animations, collision lists) then skip it, and those
+/// run on every physics step while measuring.
+size_t skipDecoration(Run& run) {
+    auto layer = run.layer;
+    if (!layer || !layer->m_objects) return 0;
+    for (auto obj : CCArrayExt<GameObject*>(layer->m_objects)) {
+        if (!obj || obj->m_objectType != GameObjectType::Decoration) continue;
+        if (obj->m_groupCount > 0 || obj->m_hasGroupParent) continue;
+        layer->removeObjectFromSection(obj);
+        run.deco.emplace_back(obj);
+    }
+    return run.deco.size();
+}
+
+void putDecorationBack(Run& run) {
+    if (run.layer && PlayLayer::get() == run.layer) {
+        for (auto& obj : run.deco) run.layer->addToSection(obj);
+    }
+    run.deco.clear();
 }
 
 /// Put the level back the way the player had it. `restart`: start a normal attempt.
@@ -425,9 +552,11 @@ void restore(Run& run, bool restart) {
         run.cover->removeFromParent();
         run.cover = nullptr;
     }
+    putDecorationBack(run);
     if (!layer || PlayLayer::get() != layer) return;
-    run.driver.clearCheckpoint();
+    run.driver.clearSlots();
     layer->removeAllCheckpoints();
+    layer->setVisible(true);
     if (layer->m_isPracticeMode) layer->togglePracticeMode(false);
     layer->m_attempts = run.attempts;
     layer->m_clicks = run.clicks;
@@ -450,9 +579,20 @@ void finishRun() {
     size_t measured = probe.measuredCount();
     size_t total = probe.targetCount();
     double seconds = std::chrono::duration<double>(Clock::now() - run->started).count();
+    auto const& st = probe.stats();
     log::info("measure: {} of {} inputs measured ({} against a shorter run) in {:.1f} s, {} steps{}",
         measured, total, probe.shortenedCount(), seconds, probe.stepsUsed(),
         error.empty() ? std::string() : ", stopped: " + error);
+    log::info("measure: {} keep the alignment, {} drift, {} need the next clicks moved; {} of {} realign searches found one; "
+        "{} out-of-line runs followed further, {} of them died later; {} spam inputs left out ({} tried)",
+        st.aligned, st.drifting, st.realigned, st.searchesFound, st.searches, st.driftChecks, st.driftDeaths, st.thinned, st.thinTries);
+    log::info("measure: saves {} held / {} clean / {} restart, loads {} exact / {} not ({} only showed later), {} local references, {} resync steps{}{}",
+        st.heldSaves, st.cleanSaves, st.restartSaves, st.exactLoads, st.inexactLoads, st.lateMismatches, st.localReferences, st.resyncSteps,
+        st.heldSavesDropped ? ", held saves dropped" : "", st.deterministic ? "" : ", the game didn't replay the same way twice");
+    double const L = std::max<double>(1.0, static_cast<double>(st.baselineFrames));
+    log::info("measure: steps in run lengths: baseline {:.1f}, advance {:.1f}, tries {:.1f}, rescue {:.1f}, refine {:.1f}, local {:.1f}, save checks {:.1f}, followed further {:.1f}, spam {:.1f}",
+        st.baselineSteps / L, st.advanceSteps / L, st.plainSteps / L, st.rescueSteps / L, st.refineSteps / L, st.localSteps / L,
+        st.checkSteps / L, st.driftSteps / L, st.thinSteps / L);
 
     auto set = probe.result();
     restore(*run, true);
@@ -465,7 +605,10 @@ void finishRun() {
     }
     Game::get().setMeasuredWindows(std::move(set), measured, total);
     if (error.empty()) {
-        Notification::create(fmt::format("Measured {} of {} clicks", measured, total), NotificationIcon::Success, 2.5f)->show();
+        std::string moves = st.realigned + st.drifting > 0
+            ? fmt::format(", {} move the next ones when off", st.realigned + st.drifting) : std::string();
+        if (st.thinned > 0) moves += fmt::format(", {} spam inputs left out", st.thinned);
+        Notification::create(fmt::format("Measured {} of {} clicks{}", measured, total, moves), NotificationIcon::Success, 3.f)->show();
     } else {
         FLAlertLayer::create("Frame windows",
             fmt::format("Measured {} of {} clicks, then stopped: {}. The rest are estimated.{}",
@@ -516,6 +659,8 @@ void Measurer::prompt() {
     createQuickPopup("Frame windows",
         "Plays your macro in this level and moves each click a frame earlier and later until it "
         "dies, to find how many frames it really has (what Frame Window Counter has you find by hand). "
+        "When a click that's off changes where you fly (ship, wave), it also finds how the next clicks "
+        "have to move, so the notes after it can move with you. Bot spam that changes nothing is left out. "
         "The harder clicks get the tighter circles.\n\n"
         "The level runs as fast as it can behind a cover: long levels take a few minutes. Pause to cancel.",
         "Cancel", "Measure", 360.f, [](FLAlertLayer*, bool measure) {
@@ -534,7 +679,24 @@ bool Measurer::start(std::string& error) {
     mc::Macro macro = *game.macroData();
     if (!game.twoPlayer()) mc::mergePlayers(macro);
     auto run = std::make_unique<Run>();
-    run->probe = std::make_unique<mc::WindowProbe>(mc::probeInputs(macro));
+    mc::ProbeSettings settings;
+    settings.realign = settings.refine = config().measureRealign;
+    settings.thin = config().measureThinSpam;
+    // clicks let go sooner than a hold note are circles: a late one comes with a late let-go
+    settings.tapFrames = std::max(1, static_cast<int>(std::lround(config().gen.holdMinDuration * 240.0)));
+    // past the side where the map's 300 window is as wide as it gets, a side that keeps coming back in
+    // line can stop (not below 8 frames, so the saved windows stay useful if the map settings change)
+    {
+        auto const& gen = config().gen;
+        double const top = std::max(gen.min300, gen.max300);
+        for (int side = 1; side <= settings.maxShift; ++side) {
+            if (mc::mapWindow300((2.0 * side + 1.0) / 240.0, gen) >= top - 1e-12) {
+                settings.enoughShift = std::max(side, 8);
+                break;
+            }
+        }
+    }
+    run->probe = std::make_unique<mc::WindowProbe>(mc::probeInputs(macro), settings);
     if (run->probe->targetCount() == 0) {
         error = "The macro has no clicks to measure.";
         return false;
@@ -559,6 +721,10 @@ bool Measurer::start(std::string& error) {
     auto& r = *s_run;
     mute(r);
     showCover(r);
+    layer->setVisible(false);   // behind the cover anyway: don't spend time drawing it
+    if (config().measureSkipDeco) {
+        log::info("measure: left out {} decoration objects", skipDecoration(r));
+    }
 
     // practice mode, from the start: resetLevel then goes back to our checkpoint
     layer->togglePracticeMode(true);

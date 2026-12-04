@@ -47,6 +47,21 @@ enum class ObjectKind : uint8_t {
 /// Auto picks a slider or a hold circle for each hold from its length and the song.
 enum class HoldStyle : uint8_t { Auto, HoldCircle, Slider, Tap };
 
+/// One note that moves when an earlier click lands off (from measured realign tables).
+struct TimeShift {
+    uint32_t object = 0;
+    bool end = false;           // its release (hold / slider end), not its press
+    double seconds = 0.0;
+};
+
+/// The click landed `offset` frames (240 TPS) off: to stay alive and in line with the macro, the
+/// next notes move like this.
+struct Retime {
+    int offset = 0;             // negative = early
+    bool exact = false;         // back exactly in line afterwards (else: the closest that survives)
+    std::vector<TimeShift> shifts;
+};
+
 struct HitObject {
     double time = 0.0;          // seconds since attempt start (level time)
     double endTime = 0.0;       // == time for circles, release time for sliders / holds
@@ -59,9 +74,15 @@ struct HitObject {
     std::vector<float> pathLengths;  // cumulative length per path point
     float pathLength = 0.f;
 
-    double w300 = 0.03, w100 = 0.05, w50 = 0.075;  // +- seconds
-    double releaseWindow = 0.1;                    // +- seconds for slider ends
+    double w300 = 0.03, w100 = 0.05, w50 = 0.075;  // +- seconds (the early side when the sides differ)
+    double w300Late = 0.0, w100Late = 0.0, w50Late = 0.0;  // late side, 0 = same as early
+    double releaseWindow = 0.1;                    // +- seconds for slider ends (early side)
+    double releaseWindowLate = 0.0;                // late side, 0 = same
     bool judgeRelease = false;  // release timing comes from real frame window data
+
+    int earlyFrames = -1, lateFrames = -1;  // measured GD leeway on each side (240 TPS), -1 unknown
+    std::vector<Retime> retime;             // the press lands off: these notes move
+    std::vector<Retime> releaseRetime;      // the release does
 
     double frameWindow = 0.0;   // GD leeway in frames at `windowFps` (0 = unknown)
     double windowFps = 240.0;
@@ -79,6 +100,15 @@ struct HitObject {
     float accent = 0.f;         // song onset strength at the click (0..1)
     float intensity = 0.5f;     // song loudness at the click (0..1)
     double beat = -1.0;         // beat-grid position (beats), -1 without tempo
+
+    /// Hit windows for a press `offset` seconds off (late side when positive).
+    double hit300(double offset) const { return offset > 0 && w300Late > 0 ? w300Late : w300; }
+    double hit100(double offset) const { return offset > 0 && w100Late > 0 ? w100Late : w100; }
+    double hit50(double offset) const { return offset > 0 && w50Late > 0 ? w50Late : w50; }
+    double lateLimit() const { return w50Late > 0 ? w50Late : w50; }
+    double releaseLimit(double offset) const { return offset > 0 && releaseWindowLate > 0 ? releaseWindowLate : releaseWindow; }
+    /// The realign entry for a press / release that landed `frames` off (nullptr: none).
+    Retime const* retimeFor(int frames, bool release) const;
 
     bool isSlider() const { return kind == ObjectKind::Slider; }
     bool isHold() const { return kind == ObjectKind::Hold; }
@@ -99,6 +129,7 @@ struct GeneratorSettings {
 
     // hit windows ("the time you have to click is based on the accuracy of the click")
     bool useFrameWindows = true;        // imported FWC/NaNDL windows
+    bool realignNotes = true;           // measured windows: move the next notes when a click lands off
     bool estimateMissingWindows = true; // guess the rest from input spacing
     WindowMapping windowMapping = WindowMapping::Logarithmic;
     double windowRefFrames = 24.0;      // log mapping: GD window (in 240 fps frames) that gets max300
@@ -142,6 +173,8 @@ struct Beatmap {
 
     size_t importedWindows = 0;
     size_t estimatedWindows = 0;
+    size_t realignNotes = 0;     // notes whose next notes move when they land off
+    size_t thinnedInputs = 0;    // bot spam the measuring found the run doesn't need: left out
     size_t songNotes = 0;
     size_t sliders = 0;
     size_t holds = 0;

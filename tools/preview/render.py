@@ -6,7 +6,11 @@ whose ring fills while held, judgements from the simulated play) on a plain back
 mixes the song with hitsounds and encodes an MP4 with ffmpeg.
 
 usage: render.py preview.json song.(mp3|ogg|wav) out.mp4 [--lead 1.5] [--size 1920x1080] [--fps 60]
-                 [--workers 4]
+                 [--workers 4] [--background game.mp4 [--dim 0.35]] [--caption TEXT]
+
+With --background the overlay goes on top of a recording of the level (frame k = level time k / fps,
+e.g. tools/webdashers/record.js), dimmed like the mod dims the game; held on its first frame during the
+lead-in and on its last one after it ends.
 """
 
 import argparse
@@ -105,6 +109,10 @@ class Scene:
         self.f_acc = font("Inter-Bold.otf", self.H * 0.03)
         self.f_rank = font("Inter-Black.otf", self.H * 0.2)
         self.f_res = font("Inter-SemiBold.otf", self.H * 0.035)
+        self.f_small = font("Inter-SemiBold.otf", self.H * 0.024)
+        self.caption = getattr(args, "caption", "") or ""
+        self.dim = getattr(args, "dim", 0.35)
+        self.has_bg = bool(getattr(args, "background", ""))
 
     # ---------------------------------------------------------------- helpers
 
@@ -182,14 +190,30 @@ class Scene:
     # Mirrors src/mod/Overlay.cpp: flat circles, approach rings, hold rings that fill,
     # a dot for 100 / 50, an X for a miss, combo + accuracy + a progress line.
 
-    def draw(self, canvas, vt):
+    def draw(self, canvas, vt, bg=None):
         t = vt - self.lead
         canvas.clear(skia.Color(*BG))
+        if bg is not None:
+            canvas.drawImage(bg, 0, 0)
+            canvas.drawRect(skia.Rect(0, 0, self.W, self.H), skia.Paint(Color=rgba((0, 0, 0), self.dim)))
         self.draw_playfield(canvas, t)
         self.draw_effects(canvas, t)
         self.draw_cursor(canvas, t)
         self.draw_hud(canvas, t)
+        self.draw_caption(canvas, vt)
         self.draw_results(canvas, t)
+
+    def draw_caption(self, c, vt):
+        if not self.caption:
+            return
+        a = clamp01(vt / 0.4) * clamp01((5.5 - vt) / 0.8)
+        if a <= 0:
+            return
+        y = self.H * 0.06
+        for k, line in enumerate(self.caption.split("|")):
+            f = self.f_acc if k == 0 else self.f_small
+            self.text(c, line.strip(), self.H * 0.03, y, f, (255, 255, 255), 0.9 * a)
+            y += self.H * 0.045
 
     def visible_range(self, t):
         hi = bisect.bisect_right(self.starts, t + self.approach)
@@ -349,7 +373,9 @@ class Scene:
         if e and e["combo"] > 0:
             self.text(c, f"{e['combo']}x", H * 0.022, H * 0.975, self.f_combo, (255, 255, 255), 0.86)
         if e:
-            self.text(c, f"{e['acc'] * 100:.2f}%", W - H * 0.022, H * 0.055, self.f_acc, (255, 255, 255), 0.86, align="right")
+            # over a recording of the game: below its pause button
+            ay = H * 0.135 if self.has_bg else H * 0.055
+            self.text(c, f"{e['acc'] * 100:.2f}%", W - H * 0.022, ay, self.f_acc, (255, 255, 255), 0.86, align="right")
         # progress: one thin line along the top edge
         if t > self.first_t:
             frac = clamp01((t - self.first_t) / max(1e-6, self.last_t - self.first_t))
@@ -436,19 +462,55 @@ def build_audio(scene, song_path, out_wav, lead, rate=48000):
 
 # -------------------------------------------------------------------- video
 
+class Background:
+    """Frames of a recording, in order: frame(i) for i = 0, 1, 2 ... (held at both ends)."""
+
+    def __init__(self, path, W, H, fps):
+        self.W, self.H = W, H
+        self.proc = subprocess.Popen(["ffmpeg", "-v", "error", "-i", path, "-vf", f"scale={W}:{H}:flags=lanczos,fps={fps}",
+                                      "-f", "rawvideo", "-pix_fmt", "bgra", "-"], stdout=subprocess.PIPE,
+                                     stderr=subprocess.DEVNULL)   # stopped early on purpose: no broken-pipe noise
+        self.index = -1
+        self.image = None
+
+    def frame(self, i):
+        i = max(0, i)
+        while self.index < i:
+            raw = self.proc.stdout.read(self.W * self.H * 4) if self.proc else b""
+            if len(raw) < self.W * self.H * 4:
+                if self.proc:
+                    self.proc.stdout.close()
+                    self.proc.wait()
+                    self.proc = None
+                break   # ended: keep the last one
+            arr = np.frombuffer(raw, dtype=np.uint8).reshape(self.H, self.W, 4)
+            self.image = skia.Image.fromarray(arr, colorType=skia.kBGRA_8888_ColorType)
+            self.index += 1
+        return self.image
+
+    def close(self):
+        if self.proc:
+            self.proc.kill()
+            self.proc = None
+
+
 def render_chunk(args, data, f0, f1, out_path):
     scene = Scene(data, args)
     W, H = args.size
+    bg = Background(args.background, W, H, args.fps) if args.background else None
+    lead_frames = int(round(args.lead * args.fps))
     cmd = ["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "bgra", "-s", f"{W}x{H}", "-r", str(args.fps),
            "-i", "-", "-c:v", "libx264", "-preset", "medium", "-crf", str(args.crf), "-pix_fmt", "yuv420p", out_path]
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
     surface = skia.Surface(W, H)
     for f in range(f0, f1):
         canvas = surface.getCanvas()
-        scene.draw(canvas, f / args.fps)
+        scene.draw(canvas, f / args.fps, bg.frame(f - lead_frames) if bg else None)
         proc.stdin.write(surface.makeImageSnapshot().tobytes())
     proc.stdin.close()
     proc.wait()
+    if bg:
+        bg.close()
 
 
 def main():
@@ -462,6 +524,9 @@ def main():
     ap.add_argument("--crf", type=int, default=20)
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--frames", default="", help="debug: render only these frame indices as PNGs (comma list)")
+    ap.add_argument("--background", default="", help="a recording of the level to draw the overlay on")
+    ap.add_argument("--dim", type=float, default=0.35, help="how much the background is darkened (the mod's default)")
+    ap.add_argument("--caption", default="", help="shown at the start; | starts a new line")
     args = ap.parse_args()
     args.size = tuple(int(v) for v in args.size.split("x"))
     with open(args.preview) as f:
@@ -476,9 +541,11 @@ def main():
         scene = probe
         W, H = args.size
         surface = skia.Surface(W, H)
-        for fi in [int(v) for v in args.frames.split(",")]:
+        bg = Background(args.background, W, H, args.fps) if args.background else None
+        lead_frames = int(round(args.lead * args.fps))
+        for fi in sorted(int(v) for v in args.frames.split(",")):
             canvas = surface.getCanvas()
-            scene.draw(canvas, fi / args.fps)
+            scene.draw(canvas, fi / args.fps, bg.frame(fi - lead_frames) if bg else None)
             surface.makeImageSnapshot().save(os.path.join(os.path.dirname(os.path.abspath(args.out)), f"frame_{fi:05d}.png"))
         return
 

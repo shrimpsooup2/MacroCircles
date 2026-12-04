@@ -172,7 +172,7 @@ private:
     void startSong(GJGameLevel* level);
     void loadRemembered(GJGameLevel* level);
     /// Where measured windows for the loaded macro are kept (empty without a macro).
-    std::string measuredPath() const;
+    std::string measuredPath(bool legacy = false) const;
     /// Use measured windows saved earlier for the loaded macro, if there are any.
     bool loadMeasured();
     void dropMeasured();

@@ -23,6 +23,10 @@ struct Config {
     // map
     mc::GeneratorSettings gen;
     double offsetSeconds = 0.0;   // positive: the player hits late
+    bool realignNotes = true;     // a note hit off moves the next notes (measured realign tables)
+    bool measureRealign = true;   // measuring also finds those moves
+    bool measureThinSpam = true;  // leave out bot spam the run doesn't need
+    bool measureSkipDeco = true;  // leave out decoration nothing can point at while measuring
 
     // display
     float dim = 0.35f;

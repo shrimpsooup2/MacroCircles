@@ -51,10 +51,48 @@ void Session::load(Beatmap const* map, JudgeSettings settings) {
     restart(-1e9);
 }
 
+double Session::timeOf(size_t i) const {
+    return m_map->objects[i].time + m_rt[i].shift;
+}
+
+double Session::endTimeOf(size_t i) const {
+    auto const& o = m_map->objects[i];
+    if (!o.isLong()) return timeOf(i);
+    return std::max(o.endTime + m_rt[i].endShift, timeOf(i));
+}
+
+double Session::localTime(size_t i, double t) const {
+    auto const& o = m_map->objects[i];
+    double const head = timeOf(i);
+    if (!o.isLong() || o.endTime <= o.time) return t - (head - o.time);
+    double const end = endTimeOf(i);
+    if (end <= head) return t >= head ? o.endTime : o.time;
+    return o.time + (t - head) * (o.endTime - o.time) / (end - head);
+}
+
+void Session::applyRetime(size_t i, double offsetSeconds, bool release) {
+    if (!m_settings.realign) return;
+    auto const& o = m_map->objects[i];
+    int const frames = static_cast<int>(std::lround(offsetSeconds * 240.0));
+    if (frames == 0) return;
+    auto const* r = o.retimeFor(frames, release);
+    if (!r) return;
+    for (auto const& sh : r->shifts) {
+        if (sh.object >= m_rt.size()) continue;
+        auto& rt = m_rt[sh.object];
+        // only notes still to come (the hold being held can still have its end moved)
+        if (rt.state == ObjectState::Done || rt.state == ObjectState::Skipped) continue;
+        if (!sh.end && rt.state != ObjectState::Pending) continue;
+        (sh.end ? rt.endShift : rt.shift) += sh.seconds;
+        ++m_realigns;
+    }
+}
+
 void Session::restart(double fromTime) {
     m_stats = {};
     m_events.clear();
     m_first = 0;
+    m_realigns = 0;
     if (!m_map) {
         m_rt.clear();
         return;
@@ -63,7 +101,7 @@ void Session::restart(double fromTime) {
     for (size_t i = 0; i < m_map->objects.size(); ++i) {
         auto const& o = m_map->objects[i];
         // already past (or mid-slider) when the attempt starts: not playable
-        if (o.time + o.w50 < fromTime || (o.isLong() && o.time < fromTime)) {
+        if (o.time + o.lateLimit() < fromTime || (o.isLong() && o.time < fromTime)) {
             m_rt[i].state = ObjectState::Skipped;
         }
     }
@@ -135,8 +173,8 @@ static Judgement downgrade(Judgement j) {
 
 static Judgement grade(double offset, HitObject const& o) {
     double a = std::abs(offset);
-    if (a <= o.w300) return Judgement::Great;
-    if (a <= o.w100) return Judgement::Ok;
+    if (a <= o.hit300(offset)) return Judgement::Great;
+    if (a <= o.hit100(offset)) return Judgement::Ok;
     return Judgement::Meh;
 }
 
@@ -148,8 +186,8 @@ bool Session::press(int key, double time, Vec2 pos) {
     if (i >= m_rt.size()) return false;
 
     auto const& o = m_map->objects[i];
-    double offset = time - o.time;
-    if (offset > o.w50) return false;  // update() will turn it into a miss
+    double offset = time - timeOf(i);
+    if (offset > o.lateLimit()) return false;  // update() will turn it into a miss
 
     if (m_settings.requireAim) {
         float reach = m_map->radius * m_settings.aimLeniency;
@@ -175,6 +213,8 @@ bool Session::press(int key, double time, Vec2 pos) {
     } else {
         finalize(i, j, time, offset, false);
     }
+    // the game now runs this many frames off: move what comes next the way the level needs
+    applyRetime(i, offset, false);
     return true;
 }
 
@@ -183,24 +223,26 @@ void Session::release(int key, double time) {
     for (size_t i = m_first; i < m_rt.size(); ++i) {
         auto& rt = m_rt[i];
         auto const& o = m_map->objects[i];
-        if (o.time - 5.0 > time) break;
+        if (timeOf(i) - 5.0 > time) break;
         if (rt.state != ObjectState::Holding || rt.key != key) continue;
 
-        double tailOffset = time - o.endTime;
+        double tailOffset = time - endTimeOf(i);
+        double const limit = o.releaseLimit(tailOffset);
         if (tailOffset < -o.releaseWindow) {
             // let go too early: slider break
             rt.sliderBroken = true;
             finalize(i, downgrade(rt.head), time, rt.hitOffset, true);
         } else if (o.judgeRelease) {
             // real release window known: grade the release too, keep the worse of the two
-            Judgement tail = std::abs(tailOffset) <= o.releaseWindow / 2.5 ? Judgement::Great
-                           : std::abs(tailOffset) <= o.releaseWindow / 2.5 * 1.75 ? Judgement::Ok
+            Judgement tail = std::abs(tailOffset) <= limit / 2.5 ? Judgement::Great
+                           : std::abs(tailOffset) <= limit / 2.5 * 1.75 ? Judgement::Ok
                            : Judgement::Meh;
             Judgement final = static_cast<uint8_t>(tail) > static_cast<uint8_t>(rt.head) ? tail : rt.head;
             finalize(i, final, time, rt.hitOffset, false);
         } else {
             finalize(i, rt.head, time, rt.hitOffset, false);
         }
+        if (!rt.sliderBroken) applyRetime(i, tailOffset, true);
     }
 }
 
@@ -209,22 +251,26 @@ void Session::update(double now, Vec2 cursor) {
     for (size_t i = m_first; i < m_rt.size(); ++i) {
         auto& rt = m_rt[i];
         auto const& o = m_map->objects[i];
-        if (o.time - o.w50 > now && rt.state == ObjectState::Pending) break;
+        double const due = timeOf(i);
+        // (a realign can move a later note a little earlier than this one: look a bit further)
+        if (due - o.w50 > now + 0.25 && rt.state == ObjectState::Pending) break;
+        if (due - o.w50 > now && rt.state == ObjectState::Pending) continue;
 
-        if (rt.state == ObjectState::Pending && now > o.time + o.w50) {
-            finalize(i, Judgement::Miss, now, now - o.time, true);
+        if (rt.state == ObjectState::Pending && now > due + o.lateLimit()) {
+            finalize(i, Judgement::Miss, now, now - due, true);
             continue;
         }
         if (rt.state != ObjectState::Holding) continue;
 
-        if (o.isSlider() && m_settings.sliderFollow && m_settings.requireAim && now < o.endTime) {
-            if (distance(cursor, o.positionAt(now)) > m_map->radius * 2.4f) {
+        double const end = endTimeOf(i);
+        if (o.isSlider() && m_settings.sliderFollow && m_settings.requireAim && now < end) {
+            if (distance(cursor, o.positionAt(localTime(i, now))) > m_map->radius * 2.4f) {
                 rt.sliderBroken = true;
                 finalize(i, downgrade(rt.head), now, rt.hitOffset, true);
                 continue;
             }
         }
-        double holdUntil = o.endTime + (o.judgeRelease ? o.releaseWindow : 0.0);
+        double holdUntil = end + (o.judgeRelease ? o.releaseLimit(1.0) : 0.0);
         if (now >= holdUntil) {
             // held all the way; holding past a real release window counts as late
             finalize(i, o.judgeRelease ? downgrade(rt.head) : rt.head, now, rt.hitOffset, false);

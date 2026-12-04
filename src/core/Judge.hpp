@@ -17,6 +17,7 @@ int judgementValue(Judgement j);  // 300 / 100 / 50 / 0
 
 struct JudgeSettings {
     bool requireAim = true;          // the press must land on the circle (mouse / touch)
+    bool realign = true;             // a click that lands off moves the next notes the way the level needs
     float aimLeniency = 1.0f;        // multiplier on the circle radius for the aim check
     double earlyMissWindow = 0.08;   // presses this far before the 50-window still count as a miss
     bool sliderFollow = false;       // cursor must stay on the slider ball
@@ -34,6 +35,9 @@ struct ObjectRuntime {
     double doneTime = 0.0;
     int key = -1;
     bool sliderBroken = false;
+    // moved by an earlier click that landed off (measured realign tables), seconds
+    double shift = 0.0;
+    double endShift = 0.0;
 };
 
 struct JudgeEvent {
@@ -100,6 +104,13 @@ public:
 
     Beatmap const* map() const { return m_map; }
     ObjectRuntime const& runtime(size_t i) const { return m_rt[i]; }
+    /// When object i is due now (its own time, moved by realigns).
+    double timeOf(size_t i) const;
+    double endTimeOf(size_t i) const;
+    /// `t` on object i's own clock (for slider / hold progress when its ends moved).
+    double localTime(size_t i, double t) const;
+    /// Notes moved so far this attempt.
+    int realigns() const { return m_realigns; }
     JudgeStats const& stats() const { return m_stats; }
     size_t firstActive() const { return m_first; }
     bool failed() const { return !m_settings.noFail && m_stats.hp <= 0.0; }
@@ -112,8 +123,10 @@ private:
     JudgeStats m_stats;
     std::vector<JudgeEvent> m_events;
     size_t m_first = 0;
+    int m_realigns = 0;
 
     void finalize(size_t i, Judgement j, double time, double offset, bool breakCombo);
+    void applyRetime(size_t i, double offsetSeconds, bool release);
     void advanceFirst();
 };
 

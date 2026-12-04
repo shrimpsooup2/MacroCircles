@@ -160,16 +160,18 @@ bool Game::loadWindows(std::string const& path, std::string& error) {
     return true;
 }
 
-std::string Game::measuredPath() const {
+std::string Game::measuredPath(bool legacy) const {
     if (!m_macro || m_levelKey.empty()) return "";
     auto dir = Mod::get()->getSaveDir() / "windows";
-    return (dir / fmt::format("{}-{:016x}.fwc", m_levelKey, mc::macroHash(*m_macro))).string();
+    // .mcw keeps the measured sides and realign tables; .fwc is what 0.2 saved (windows only)
+    return (dir / fmt::format("{}-{:016x}.{}", m_levelKey, mc::macroHash(*m_macro), legacy ? "fwc" : "mcw")).string();
 }
 
 bool Game::loadMeasured() {
-    auto path = measuredPath();
+    auto path = measuredPath(false);
     if (path.empty()) return false;
     std::error_code ec;
+    if (!std::filesystem::exists(fsPath(path), ec)) path = measuredPath(true);
     if (!std::filesystem::exists(fsPath(path), ec)) return false;
     std::string error;
     auto data = readFile(path, error);
@@ -194,7 +196,7 @@ void Game::setMeasuredWindows(mc::FrameWindowSet set, size_t measured, size_t to
     if (!path.empty()) {
         std::error_code ec;
         std::filesystem::create_directories(fsPath(path).parent_path(), ec);
-        auto bytes = mc::writeFwc2(set);
+        auto bytes = mc::writeMcw1(set);
         std::ofstream out(fsPath(path), std::ios::binary | std::ios::trunc);
         if (out) out.write(reinterpret_cast<char const*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
         if (!out) log::warn("couldn't save measured windows to {}", path);

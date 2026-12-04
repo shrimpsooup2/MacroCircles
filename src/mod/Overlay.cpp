@@ -211,11 +211,13 @@ void Overlay::drawObjects(double t, float scale) {
     double const approach = map.approachTime;
     double const fadeIn = std::max(0.05, map.fadeInTime);
 
-    // collect visible objects, then draw later ones first so earlier ones sit on top
+    // collect visible objects, then draw later ones first so earlier ones sit on top.
+    // Times come from the session: a click that landed off can have moved the notes after it.
     std::vector<size_t> visible;
     for (size_t i = session.firstActive(); i < objs.size(); ++i) {
         auto const& o = objs[i];
-        if (o.time - approach > t) break;
+        if (o.time - approach > t + 0.25) break;
+        if (session.timeOf(i) - approach > t) continue;
         auto state = session.runtime(i).state;
         if (state == mc::ObjectState::Done || state == mc::ObjectState::Skipped) continue;
         visible.push_back(i);
@@ -228,9 +230,11 @@ void Overlay::drawObjects(double t, float scale) {
         auto const& rt = session.runtime(i);
         bool const holding = rt.state == mc::ObjectState::Holding;
         ccColor4F const color = kCombo[o.comboColor % 4];
+        double const due = session.timeOf(i);
+        double const local = session.localTime(i, t);   // t on the note's own clock
 
-        float a = static_cast<float>((t - (o.time - approach)) / fadeIn);
-        if (!holding && t > o.time) a *= static_cast<float>(1.0 - (t - o.time) / std::max(0.02, o.w50));
+        float a = static_cast<float>((t - (due - approach)) / fadeIn);
+        if (!holding && t > due) a *= static_cast<float>(1.0 - (t - due) / std::max(0.02, o.lateLimit()));
         a = std::clamp(a, 0.f, 1.f);
         if (a <= 0.f) continue;
 
@@ -266,22 +270,22 @@ void Overlay::drawObjects(double t, float scale) {
             float const R = r * 1.22f;
             ring(m_draw, head, R, r * 0.07f, white(0.28f * a));
             if (holding) {
-                float p = static_cast<float>(o.holdProgress(t));
+                float p = static_cast<float>(o.holdProgress(local));
                 arc(m_draw, head, R, r * 0.17f, p, color);
                 if (p >= 1.f) ring(m_draw, head, R, r * 0.2f, white(0.9f));  // full: let go
             }
         }
 
-        if (o.isSlider() && t >= o.time) {
-            CCPoint ball = Game::toCocos(o.positionAt(t));
+        if (o.isSlider() && t >= due) {
+            CCPoint ball = Game::toCocos(o.positionAt(local));
             m_draw->drawDot(ball, r * 0.75f, alpha(color, holding ? 1.f : 0.5f));
             ring(m_draw, ball, r * 0.75f, r * 0.08f, white(1.f));
             if (holding) ring(m_draw, ball, r * 1.9f, r * 0.05f, white(0.5f));
         }
 
-        if (t < o.time && !holding) {
+        if (t < due && !holding) {
             // approach ring
-            float k = static_cast<float>((o.time - t) / approach);
+            float k = static_cast<float>((due - t) / approach);
             ring(m_draw, head, r * (1.f + 2.6f * k), std::max(1.2f, r * 0.06f), alpha(color, a));
         }
     }
