@@ -97,6 +97,9 @@ struct ProbeSettings {
     int maxHorizon = 480;     // cap on the above, in frames after the latest tried frame
     int minSurvive = 30;      // if the macro itself dies later on, the click is still measured when
                               // that death is at least this many frames after the latest tried frame
+    // only clicks on frames in [onlyFrom, onlyTo) are measured (the rest of the macro still plays): a
+    // long level can be split over several runs
+    int64_t onlyFrom = 0, onlyTo = INT64_MAX;
     int driftHorizon = 960;   // a run that stays out of line (no new timing brings it back) must also
                               // survive this many frames past the horizon: it can die seconds later
     bool releases = true;     // measure releases too (hold ends)

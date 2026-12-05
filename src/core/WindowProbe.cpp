@@ -593,6 +593,7 @@ void WindowProbe::buildTargets() {
         }
         t.end = std::min(t.end, t.hi + s.maxHorizon);
         t.driftEnd = t.end + std::max(0, s.driftHorizon);
+        t.skip = c.frame < s.onlyFrom || c.frame >= s.onlyTo;
         m_targets.push_back(std::move(t));
         m_baselineLimit = std::max(m_baselineLimit, m_targets.back().driftEnd + 1);
     }

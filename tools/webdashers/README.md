@@ -29,6 +29,26 @@ node probe.js 1 sm.json sm full
 node verify.js 1 sm.json sm.result.json 30
 ```
 
+A real GD macro instead (Blast Processing is level 17 here; `bp.gdr.json` is an xdBot macro with its per-frame positions):
+
+```bash
+node adapt.js 17 bp.gdr.json bp.json
+```
+
+A long level can be measured in parts at once, each in its own browser, and merged (`from=` / `to=` are frames: only clicks in that range are measured, the rest of the macro still plays):
+
+```bash
+node probe.js 17 bp.json bp-a full enough=12 from=0 to=11457
+```
+
+```bash
+node probe.js 17 bp.json bp-b full enough=12 from=11457
+```
+
+```bash
+node merge.js bp.result.json bp-a.result.json bp-b.result.json
+```
+
 Video (song: the site's `assets/sound/music/StereoMadness.mp3`, decoded with `ffmpeg -i StereoMadness.mp3 -f f32le -ac 1 -ar 44100 sm.f32`):
 
 ```bash

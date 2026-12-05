@@ -42,7 +42,7 @@ struct BridgeGame : ProbeGame {
         for (auto const& in : inputs) if (!in.player2 && in.button == 1) held = in.down;
         int64_t const before = f;
         ask(std::string("S ") + (held ? "1" : "0"));
-        return f == before + 1 || isDead;
+        return f == before + 1 || isDead || won;   // the winning frame may not count up
     }
     bool dead() const override { return isDead; }
     bool finished() const override { return won; }
@@ -72,6 +72,8 @@ int main(int argc, char** argv) {
         else if (!std::strncmp(argv[i], "tap=", 4)) s.tapFrames = std::atoi(argv[i] + 4);
         else if (!std::strncmp(argv[i], "drift=", 6)) s.driftHorizon = std::atoi(argv[i] + 6);
         else if (!std::strcmp(argv[i], "nothin")) s.thin = false;
+        else if (!std::strncmp(argv[i], "from=", 5)) s.onlyFrom = std::atoll(argv[i] + 5);
+        else if (!std::strncmp(argv[i], "to=", 3)) s.onlyTo = std::atoll(argv[i] + 3);
     }
     WindowProbe probe(inputs, s);
     auto const t0 = std::chrono::steady_clock::now();
