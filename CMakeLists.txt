@@ -22,4 +22,12 @@ endif()
 
 add_subdirectory($ENV{GEODE_SDK} ${CMAKE_CURRENT_BINARY_DIR}/geode)
 
+# GD 2.2081 on iOS: its bindings don't #import FMOD's and kazmath's headers the way 2.2091's do,
+# so the generated bindings source doesn't compile there. Include them ourselves.
+if (GEODE_TARGET_PLATFORM STREQUAL "iOS" AND GEODE_COMP_GD_VERSION LESS 22090 AND TARGET GeodeBindings)
+    target_compile_options(GeodeBindings PRIVATE
+        "SHELL:-include Geode/fmod/fmod.hpp"
+        "SHELL:-include Geode/cocos/kazmath/include/kazmath/kazmath.h")
+endif()
+
 setup_geode_mod(${PROJECT_NAME})

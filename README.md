@@ -106,7 +106,7 @@ If you use *Macro plays the level*, turn Eclipse's own replay off: the mod alrea
 
 CI (`.github/workflows/build.yml`) builds every platform with `geode-sdk/build-geode-mod` and runs the core tests. Its artifact, *Build Output*, is the mod for GD 2.2091.
 
-`.github/workflows/build-2081.yml` builds the same source for GD 2.2081: it sets mod.json to Geode v5.11.2 (the last SDK for 2.2081), GD 2.2081 and Eclipse 1.9.4 or later, and uploads *Build Output (GD 2.2081)*. `src/mod/Compat.hpp` switches on the SDK's GD version for the few differences: `PlayLayer::init`'s extra argument, v5's paths and text inputs, and player fields that the 2.2081 bindings still call by placeholder names (`m_unk50C` for `m_prevCollisionBottom`...). Two player fields are new in 2.209 and have no 2.2081 counterpart.
+`.github/workflows/build-2081.yml` builds the same source for GD 2.2081: it sets mod.json to Geode v5.11.2 (the last SDK for 2.2081), GD 2.2081 and Eclipse 1.9.4 or later, and uploads *Build Output (GD 2.2081)*. `src/mod/Compat.hpp` switches on the SDK's GD version for the few differences: `PlayLayer::init`'s extra argument, v5's paths and text inputs, and player fields that the 2.2081 bindings still call by placeholder names (`m_unk50C` for `m_prevCollisionBottom`...). Two player fields are new in 2.209 and have no 2.2081 counterpart, and one (`m_collidingBetweenSteps`) is only on Android and iOS in 2.2081. On iOS the 2.2081 bindings leave out the `#import` of FMOD's and kazmath's headers that 2.2091's have, so `CMakeLists.txt` includes them into Geode's bindings target for that build.
 
 Locally, with the Geode SDK and CLI installed:
 

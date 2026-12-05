@@ -49,13 +49,20 @@ using Clock = std::chrono::steady_clock;
 // held, without the side effects of pressing it again. GD restores the game mode itself.
 
 // GD 2.2081 has the same fields, some under the placeholder names its bindings still use
-// (m_unk50C for m_prevCollisionBottom...); two are new in 2.209.
+// (m_unk50C for m_prevCollisionBottom...); two are new in 2.209, and one is only on Android and
+// iOS there.
 #if MC_GD_2081
 #define MC_RENAMED(X, now, before) X(before)
 #define MC_SINCE_2209(X, f)
+#if defined(GEODE_IS_ANDROID) || defined(GEODE_IS_IOS)
+#define MC_2081_MOBILE_ONLY(X, f) X(f)
+#else
+#define MC_2081_MOBILE_ONLY(X, f)
+#endif
 #else
 #define MC_RENAMED(X, now, before) X(now)
 #define MC_SINCE_2209(X, f) X(f)
+#define MC_2081_MOBILE_ONLY(X, f) X(f)
 #endif
 
 #define MC_PLAYER_FIELDS(X) \
@@ -79,7 +86,7 @@ using Clock = std::chrono::steady_clock;
     X(m_isCurrentSlopeTop) X(m_lastCollisionBottom) X(m_lastCollisionTop) X(m_lastCollisionLeft) \
     X(m_lastCollisionRight) MC_RENAMED(X, m_prevCollisionBottom, m_unk50C) \
     MC_RENAMED(X, m_prevCollisionTop, m_unk510) X(m_collidedTopMinY) X(m_collidedBottomMaxY) \
-    X(m_collidedLeftMaxX) X(m_collidedRightMinX) X(m_collidingBetweenSteps) X(m_maybeIsColliding) \
+    X(m_collidedLeftMaxX) X(m_collidedRightMinX) MC_2081_MOBILE_ONLY(X, m_collidingBetweenSteps) X(m_maybeIsColliding) \
     X(m_collidedObject) X(m_lastGroundObject) X(m_maybeLastGroundObject) X(m_preLastGroundObject) \
     X(m_collidingWithLeft) X(m_collidingWithRight) X(m_objectSnappedTo) X(m_snapDistance) \
     X(m_lastActivatedPortal) X(m_scaleXRelated2) X(m_scaleXRelated3) X(m_scaleXRelated4) \
