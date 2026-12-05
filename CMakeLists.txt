@@ -31,3 +31,9 @@ if (GEODE_TARGET_PLATFORM STREQUAL "iOS" AND GEODE_COMP_GD_VERSION LESS 22090 AN
 endif()
 
 setup_geode_mod(${PROJECT_NAME})
+
+# Eclipse is an optional dependency, so a missing header would only drop the Eclipse tab. CI
+# fetches it with the other dependencies, so there it has to be found (src/mod/Eclipse.cpp).
+if (DEFINED ENV{GITHUB_ACTIONS})
+    target_compile_definitions(${PROJECT_NAME} PRIVATE MC_REQUIRE_ECLIPSE=1)
+endif()

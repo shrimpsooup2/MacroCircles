@@ -359,6 +359,21 @@ int main() {
         }
     });
 
+    test("gdr2: empty or cut-off replay says why", [] {
+        std::vector<MacroInput> in = {{10, 1, false, true}, {14, 1, false, false}};
+        auto empty = writeGdr2({}, 240.0, false);
+        auto res = parseMacro(empty, "x.gdr2");
+        CHECK(!res.ok);
+        CHECK(res.error.find("TestBot replay (Test Level) has no inputs") != std::string::npos);
+        CHECK(res.error.find("Record") != std::string::npos);
+        // the same header with 2 inputs declared, then nothing
+        auto full = writeGdr2(in, 240.0, false);
+        full.resize(empty.size());
+        res = parseMacro(full, "x.gdr2");
+        CHECK(!res.ok);
+        CHECK(res.error.find("cut off") != std::string::npos && res.error.find("2 inputs") != std::string::npos);
+    });
+
     test("gdr2: core writer round-trips", [] {
         Macro m;
         m.fps = 240; m.botName = "Gen"; m.author = "me"; m.levelName = "Lvl"; m.levelId = 42;

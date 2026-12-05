@@ -203,6 +203,20 @@ MacroParseResult parseGdr2(std::span<uint8_t const> data) {
             frame = 0;
         }
     }
+    if (macro.inputs.empty()) {
+        // The usual cause: the bot saved its replay before anything was recorded (Eclipse writes
+        // the file as soon as a replay is created, and a restart from the start clears the
+        // recording). Say what the file is, so it's clear it was read, not misread.
+        std::string what = macro.botName.empty() ? std::string("This .gdr2") : "This " + macro.botName + " replay";
+        if (!macro.levelName.empty()) what += " (" + macro.levelName + ")";
+        if (inputCount > 0) {
+            return fail(what + " is cut off: its header says it has " + std::to_string(inputCount) +
+                        " inputs, but the file ends right after the header.");
+        }
+        return fail(what + " has no inputs in it: it was saved before anything was recorded. "
+                    "In Eclipse: set the bot to Record, play the level to the end, then press Save "
+                    "(restarting from the start clears the recording).");
+    }
     return finish(std::move(macro));
 }
 
