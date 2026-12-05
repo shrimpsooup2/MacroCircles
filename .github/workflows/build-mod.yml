@@ -1,0 +1,83 @@
+name: Build the mod
+
+# Reusable: builds the .geode for every platform. With `gd` set, mod.json is retargeted first
+# (GD version, the Geode SDK for it, Eclipse's version for it), so the same source builds for an
+# older GD too. Each caller is its own workflow run, so its artifacts don't mix with the other's.
+
+on:
+  workflow_call:
+    inputs:
+      gd:
+        description: GD version to build for (empty keeps mod.json as it is)
+        type: string
+        default: ""
+      geode:
+        description: Geode SDK version for that GD version
+        type: string
+        default: ""
+      eclipse:
+        description: Eclipse Menu version range for that GD version
+        type: string
+        default: ""
+      artifact:
+        description: Name of the uploaded artifact
+        type: string
+        default: Build Output
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        config:
+          - name: Windows
+            os: windows-latest
+          - name: macOS
+            os: macos-latest
+          - name: iOS
+            os: macos-latest
+            target: iOS
+          - name: Android32
+            os: ubuntu-latest
+            target: Android32
+          - name: Android64
+            os: ubuntu-latest
+            target: Android64
+    name: ${{ matrix.config.name }}
+    runs-on: ${{ matrix.config.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Target GD ${{ inputs.gd }}
+        if: ${{ inputs.gd != '' }}
+        shell: bash
+        env:
+          GD: ${{ inputs.gd }}
+          GEODE: ${{ inputs.geode }}
+          ECLIPSE: ${{ inputs.eclipse }}
+        run: |
+          jq --arg gd "$GD" --arg geode "$GEODE" --arg eclipse "$ECLIPSE" '
+            .geode = $geode
+            | .gd = {win: $gd, android: $gd, mac: $gd, ios: $gd}
+            | .dependencies["eclipse.eclipse-menu"].version = $eclipse
+          ' mod.json > mod.json.tmp
+          mv mod.json.tmp mod.json
+          jq -c '{geode, gd, dependencies}' mod.json
+      - name: Build the mod
+        uses: geode-sdk/build-geode-mod@main
+        with:
+          combine: true
+          target: ${{ matrix.config.target }}
+
+  package:
+    name: Package
+    runs-on: ubuntu-latest
+    needs: ["build"]
+    # package whatever platforms built, so one failing platform doesn't hold up the rest
+    if: ${{ !cancelled() }}
+    steps:
+      - uses: geode-sdk/build-geode-mod/combine@main
+        id: build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.artifact }}
+          path: ${{ steps.build.outputs.build-output }}

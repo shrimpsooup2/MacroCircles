@@ -1,5 +1,6 @@
 #include "MapPopup.hpp"
 
+#include "../Compat.hpp"
 #include "../Config.hpp"
 #include "../Game.hpp"
 #include "../Measure.hpp"
@@ -101,7 +102,7 @@ bool MapPopup::initPopup() {
     m_mainLayer->addChild(m_layoutSlider);
 
     m_layoutInput = TextInput::create(54.f, "5.0");
-    m_layoutInput->setCommonFilter(CommonFilter::UFloat);
+    m_layoutInput->setCommonFilter(kUnsignedFloatFilter);
     m_layoutInput->setMaxCharCount(4);
     m_layoutInput->setScale(0.7f);
     m_layoutInput->setPosition({size.width - 38.f, 80.f});
@@ -168,11 +169,11 @@ void MapPopup::onLoadMacro(CCObject*) {
     file::FilePickOptions options;
     options.filters.push_back({"Macros", {"*.gdr2", "*.gdr", "*.json", "*.zbf", "*.txt"}});
     Ref<MapPopup> self = this;
-    async::spawn(file::pick(file::PickMode::OpenFile, options), [self](Result<std::optional<asp::fs::Path>> result) {
+    async::spawn(file::pick(file::PickMode::OpenFile, options), [self](file::PickResult result) {
         if (!result.isOk() || !result.unwrap().has_value()) return;
         std::string error;
         auto& game = Game::get();
-        if (!game.loadMacro(result.unwrap()->string(), error)) {
+        if (!game.loadMacro(pathUtf8(*result.unwrap()), error)) {
             FLAlertLayer::create("Macro", fmt::format("Couldn't load it: {}", error), "OK")->show();
         } else if (game.windowsName().empty() && Measurer::get().blocker().empty()) {
             // no windows for this macro yet: offer to find them now
@@ -194,10 +195,10 @@ void MapPopup::onLoadWindows(CCObject*) {
     file::FilePickOptions options;
     options.filters.push_back({"Frame windows", {"*.fwc", "*.json"}});
     Ref<MapPopup> self = this;
-    async::spawn(file::pick(file::PickMode::OpenFile, options), [self](Result<std::optional<asp::fs::Path>> result) {
+    async::spawn(file::pick(file::PickMode::OpenFile, options), [self](file::PickResult result) {
         if (!result.isOk() || !result.unwrap().has_value()) return;
         std::string error;
-        if (!Game::get().loadWindows(result.unwrap()->string(), error)) {
+        if (!Game::get().loadWindows(pathUtf8(*result.unwrap()), error)) {
             FLAlertLayer::create("Frame windows", fmt::format("Couldn't load them: {}", error), "OK")->show();
         }
         if (self->getParent()) self->refreshLabels();

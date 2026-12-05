@@ -5,15 +5,21 @@
 // screen or only the playfield.
 
 #include "../../core/InputMap.hpp"
+#include "../Compat.hpp"
 
 #include <Geode/binding/CCMenuItemToggler.hpp>
+#include <Geode/binding/TextInputDelegate.hpp>
 #include <Geode/cocos/draw_nodes/CCDrawNode.h>
 #include <Geode/ui/Popup.hpp>
 #include <Geode/ui/TextInput.hpp>
 
 namespace mcmod {
 
-class TabletPopup : public geode::Popup {
+class TabletPopup : public geode::Popup
+#if MC_GD_2081
+    , public TextInputDelegate  // Geode v5's TextInput has no focus callback
+#endif
+{
 public:
     static TabletPopup* create();
 
@@ -43,6 +49,10 @@ protected:
     mc::Vec2 fromPreview(cocos2d::CCPoint p) const;
 
     void onField(Field field, std::string const& text);
+#if MC_GD_2081
+    void textInputClosed(CCTextInputNode* node) override;
+    void enterPressed(CCTextInputNode* node) override;
+#endif
     void onLock(cocos2d::CCObject*);
     void onPlayfield(cocos2d::CCObject*);
     void onFull(cocos2d::CCObject*);

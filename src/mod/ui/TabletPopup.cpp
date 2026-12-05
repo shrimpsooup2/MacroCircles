@@ -85,15 +85,19 @@ bool TabletPopup::initPopup() {
             Field f = c == 0 ? row.a : row.b;
             if (f == FieldCount) continue;
             auto input = TextInput::create(48.f, "0");
-            input->setCommonFilter(f == Rotation ? CommonFilter::Float : CommonFilter::UFloat);
+            input->setCommonFilter(f == Rotation ? CommonFilter::Float : kUnsignedFloatFilter);
             input->setMaxCharCount(6);
             input->setScale(0.62f);
             input->setPosition({x0 + 78.f + 38.f * static_cast<float>(c), y});
             // apply on Enter / when leaving the field, so a half-typed number never clamps the area
+#if MC_GD_2081
+            input->setDelegate(this, static_cast<int>(f));
+#else
             input->setEnterCallback([this, f](std::string const& text) { this->onField(f, text); });
             input->setFocusCallback([this, f, input](TextInput::FocusState state) {
                 if (state == TextInput::FocusState::Unfocused) this->onField(f, input->getString());
             });
+#endif
             m_mainLayer->addChild(input, 2);
             m_fields[f] = input;
         }
@@ -174,6 +178,17 @@ void TabletPopup::writeFields() {
         m_fields[f]->setString(fmt::format("{:.1f}", values[f]), false);
     }
 }
+
+#if MC_GD_2081
+void TabletPopup::textInputClosed(CCTextInputNode* node) {
+    int f = node ? node->getTag() : -1;
+    if (f >= 0 && f < FieldCount && m_fields[f]) onField(static_cast<Field>(f), m_fields[f]->getString());
+}
+
+void TabletPopup::enterPressed(CCTextInputNode* node) {
+    textInputClosed(node);
+}
+#endif
 
 void TabletPopup::onField(Field field, std::string const& text) {
     double v = 0.0;

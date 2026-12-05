@@ -4,6 +4,7 @@
 #include "Game.hpp"
 #include "Measure.hpp"
 #include "ui/MapPopup.hpp"
+#include "Compat.hpp"
 
 #include <Geode/Geode.hpp>
 #include <Geode/modify/GJBaseGameLayer.hpp>
@@ -16,8 +17,13 @@ using namespace geode::prelude;
 using namespace mcmod;
 
 class $modify(MCPlayLayer, PlayLayer) {
+#if MC_GD_2081
+    bool init(GJGameLevel* level, bool useReplay, bool dontCreateObjects) {
+        if (!PlayLayer::init(level, useReplay, dontCreateObjects)) return false;
+#else
     bool init(GJGameLevel* level, bool dontCreateObjects) {
         if (!PlayLayer::init(level, dontCreateObjects)) return false;
+#endif
         Game::get().attach(this);
         return true;
     }

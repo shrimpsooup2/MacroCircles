@@ -1,6 +1,6 @@
 # Macro Circles
 
-A Geode mod for Geometry Dash 2.2091 that builds an osu!-style map from a bot macro and the level's song, and lets you play it on top of the real level.
+A Geode mod for Geometry Dash 2.2091 (and 2.2081, see [Building](#building)) that builds an osu!-style map from a bot macro and the level's song, and lets you play it on top of the real level.
 
 ## How a run works
 
@@ -104,7 +104,11 @@ If you use *Macro plays the level*, turn Eclipse's own replay off: the mod alrea
 
 ## Building
 
-CI (`.github/workflows/build.yml`) builds every platform with `geode-sdk/build-geode-mod` and runs the core tests. Locally, with the Geode SDK and CLI installed:
+CI (`.github/workflows/build.yml`) builds every platform with `geode-sdk/build-geode-mod` and runs the core tests. Its artifact, *Build Output*, is the mod for GD 2.2091.
+
+`.github/workflows/build-2081.yml` builds the same source for GD 2.2081: it sets mod.json to Geode v5.11.2 (the last SDK for 2.2081), GD 2.2081 and Eclipse 1.9.4 or later, and uploads *Build Output (GD 2.2081)*. `src/mod/Compat.hpp` switches on the SDK's GD version for the few differences: `PlayLayer::init`'s extra argument, v5's paths and text inputs, and player fields that the 2.2081 bindings still call by placeholder names (`m_unk50C` for `m_prevCollisionBottom`...). Two player fields are new in 2.209 and have no 2.2081 counterpart.
+
+Locally, with the Geode SDK and CLI installed:
 
 ```bash
 geode build
@@ -124,7 +128,7 @@ Core tests (map generator, judge, macro and window parsers, tablet maths) build 
 
 - The core is unit tested (520 checks, under ASan and UBSan).
 - The window search was checked against brute force on a browser port of GD's physics (web-dashers, Stereo Madness, 268 inputs): every sampled click moved ±1…16 frames and replayed from a restart to the macro's end. The measured windows match on 57 of 60 sides, every ship window included, and all 66 realign entries survive. The 3 that differ die 14 s later from a drift that GD doesn't have. See `tools/webdashers/README.md`.
-- The mod compiles for Android64 against Geode 6.1.0 and the 2.2091 bindings, and CI builds every platform. It has **not** been run inside the game yet, so expect to tune things: hook timing, overlay position under unusual camera effects, and tablet edge cases. Measuring checks itself as it goes: it stops with a message if GD doesn't step one frame per update, if inputs don't go in, or if a save loads on the wrong frame. It logs how far GD's own checkpoint was off for the first loads.
+- The mod compiles for Android64 against Geode 6.1.0 with the 2.2091 bindings, and against Geode 5.11.2 with the 2.2081 bindings, and CI builds every platform for both. It has **not** been run inside the game yet, so expect to tune things: hook timing, overlay position under unusual camera effects, and tablet edge cases. Measuring checks itself as it goes: it stops with a message if GD doesn't step one frame per update, if inputs don't go in, or if a save loads on the wrong frame. It logs how far GD's own checkpoint was off for the first loads.
 
 ## Geode Index
 

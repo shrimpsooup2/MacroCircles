@@ -1,5 +1,6 @@
 #include "Game.hpp"
 
+#include "Compat.hpp"
 #include "Config.hpp"
 #include "Measure.hpp"
 #include "Overlay.hpp"
@@ -164,7 +165,7 @@ std::string Game::measuredPath(bool legacy) const {
     if (!m_macro || m_levelKey.empty()) return "";
     auto dir = Mod::get()->getSaveDir() / "windows";
     // .mcw keeps the measured sides and realign tables; .fwc is what 0.2 saved (windows only)
-    return (dir / fmt::format("{}-{:016x}.{}", m_levelKey, mc::macroHash(*m_macro), legacy ? "fwc" : "mcw")).string();
+    return pathUtf8(dir / fmt::format("{}-{:016x}.{}", m_levelKey, mc::macroHash(*m_macro), legacy ? "fwc" : "mcw"));
 }
 
 bool Game::loadMeasured() {

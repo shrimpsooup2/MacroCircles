@@ -4,6 +4,7 @@
 #include "Eclipse.hpp"
 #include "Game.hpp"
 #include "../core/WindowProbe.hpp"
+#include "Compat.hpp"
 
 #include <Geode/Geode.hpp>
 #include <Geode/binding/CheckpointObject.hpp>
@@ -47,51 +48,78 @@ using Clock = std::chrono::steady_clock;
 // m_holdingLeft / Right): putting those back is what lets a save be taken while a button is
 // held, without the side effects of pressing it again. GD restores the game mode itself.
 
-#define MC_PLAYER_FIELDS(X)                                                                         \
-    X(m_positionX) X(m_positionY) X(m_unmodifiedPositionX) X(m_unmodifiedPositionY) X(m_position)    \
-    X(m_fRotationX) X(m_fRotationY) X(m_isRotationAligned) X(m_startRotationX) X(m_startRotationY)   \
-    X(m_rotationXOffset) X(m_rotationYOffset)                                                       \
-    X(m_yVelocity) X(m_fallSpeed) X(m_yVelocityBeforeSlope) X(m_groundYVelocity) X(m_yVelocityRelated) \
-    X(m_wasTeleported) X(m_fixGravityBug) X(m_reverseSync) X(m_reverseCooldown) X(m_maybeReverseSpeed) \
-    X(m_reverseSyncStep)                                                                            \
-    X(m_dashX) X(m_dashY) X(m_dashAngle) X(m_dashStartTime) X(m_isDashing) X(m_dashRing) X(m_dashFireFrame)        \
-    X(m_slopeStartTime) X(m_slopeEndTime) X(m_slopeAngle) X(m_slopeAngleRadians) X(m_slopeRotation)  \
-    X(m_slopeSlidingMaybeRotated) X(m_slopeCenterOffset) X(m_slopeIsDownhill) X(m_slopeVelocity)     \
-    X(m_currentSlopeYVelocity) X(m_lastSlopeSnapY) X(m_lastSlopeSnapOffset)                         \
-    X(m_lastSlopeSnapAtFarEdge) X(m_lastSlopeSnapAtNearEdge) X(m_slopeResnapped)                    \
-    X(m_isOnSlope) X(m_wasOnSlope) X(m_isCollidingWithSlope) X(m_collidingWithSlopeId)              \
-    X(m_noPotentialSlope) X(m_currentPotentialSlope) X(m_currentSlope) X(m_currentSlope2) X(m_potentialSlopeMap)           \
-    X(m_isCurrentSlopeTop)                                                                          \
-    X(m_lastCollisionBottom) X(m_lastCollisionTop) X(m_lastCollisionLeft) X(m_lastCollisionRight)   \
-    X(m_prevCollisionBottom) X(m_prevCollisionTop) X(m_collidedTopMinY) X(m_collidedBottomMaxY)     \
-    X(m_collidedLeftMaxX) X(m_collidedRightMinX) X(m_collidingBetweenSteps) X(m_maybeIsColliding)   \
-    X(m_collidedObject) X(m_lastGroundObject) X(m_maybeLastGroundObject) X(m_preLastGroundObject) X(m_collidingWithLeft)       \
-    X(m_collidingWithRight) X(m_objectSnappedTo) X(m_snapDistance) X(m_lastActivatedPortal)         \
-    X(m_scaleXRelated2) X(m_scaleXRelated3) X(m_scaleXRelated4) X(m_scaleXRelated5)                 \
-    X(m_isBallRotating) X(m_ballSpinning) X(m_ballRollSpeed) X(m_rotationSpeed) X(m_rotateSpeed)    \
-    X(m_isRotating)                                                                                 \
-    X(m_speedMultiplier) X(m_playerSpeed) X(m_playerSpeedAC) X(m_accelerationOrSpeed)               \
-    X(m_isAccelerating) X(m_yStart) X(m_gravity) X(m_gravityMod) X(m_vehicleSize)                   \
-    X(m_isUpsideDown) X(m_isGoingLeft) X(m_isSideways) X(m_isOnGround) X(m_touchingGround)          \
-    X(m_wasTouchingGround) X(m_wasCollidingTopOrBottom) X(m_isRising) X(m_hasStartedFalling)        \
-    X(m_landedSinceFlip) X(m_specialGroundHit) X(m_groundObjectMaterial) X(m_isOnIce)               \
-    X(m_gameModeChangedTime) X(m_lastJumpTime) X(m_lastFlipTime) X(m_lastSpiderFlipTime)            \
-    X(m_lastLandTime) X(m_lastGroundXDeltaTime) X(m_totalTime) X(m_lastMovedTime)                   \
-    X(m_diagonalYStep) X(m_shipRotation) X(m_lastPortalPos) X(m_lastGroundedPos) X(m_fallStartY)    \
-    X(m_ringJumpedSincePress) X(m_usedRingThisStep) X(m_stateRingJump)                              \
-    X(m_wasJumpBuffered) X(m_wasRobotJump) X(m_stateJumpBuffered) X(m_statePreJump)                 \
-    X(m_touchedRing) X(m_touchedCustomRing) X(m_touchedGravityPortal) X(m_brokeBlockSincePress)     \
-    X(m_touchedPad) X(m_hasEverJumped) X(m_hasEverHitRing) X(m_fixRobotJump)                        \
-    X(m_decreaseBoostSlide) X(m_isLocked) X(m_controlsDisabled) X(m_inputsLocked) X(m_isOutOfBounds) \
-    X(m_stateOnGround) X(m_stateBoostX) X(m_stateBoostY) X(m_stateNoWallPush) X(m_stateScale)       \
-    X(m_stateNoAutoJump) X(m_stateDartSlide) X(m_stateHitHead) X(m_stateFlipGravity)                \
-    X(m_stateForce) X(m_stateForceVector) X(m_affectedByForces)                                     \
-    X(m_platformerXVelocity) X(m_holdingRight) X(m_holdingLeft) X(m_leftPressedFirst)               \
-    X(m_platformXMove) X(m_hasPlatformMomentum) X(m_platformMomentum) X(m_forcedSlopeSlide)         \
-    X(m_isSliding) X(m_slopeSpeedBonus) X(m_platformRideTime) X(m_slopeJumpCount)                   \
-    X(m_slopeJumpResetTime) X(m_changedDirectionsTime) X(m_isMoving) X(m_forcedSlideLeft)           \
-    X(m_forcedSlideRight) X(m_lastSlideLeft) X(m_slideSlopeAngle)                                   \
-    X(m_jumpBuffered) X(m_holdingButtons) X(m_touchedRings)
+// GD 2.2081 has the same fields, some under the placeholder names its bindings still use
+// (m_unk50C for m_prevCollisionBottom...); two are new in 2.209.
+#if MC_GD_2081
+#define MC_RENAMED(X, now, before) X(before)
+#define MC_SINCE_2209(X, f)
+#else
+#define MC_RENAMED(X, now, before) X(now)
+#define MC_SINCE_2209(X, f) X(f)
+#endif
+
+#define MC_PLAYER_FIELDS(X) \
+    X(m_positionX) X(m_positionY) X(m_unmodifiedPositionX) X(m_unmodifiedPositionY) X(m_position) \
+    X(m_fRotationX) X(m_fRotationY) X(m_isRotationAligned) X(m_startRotationX) X(m_startRotationY) \
+    X(m_rotationXOffset) X(m_rotationYOffset) X(m_yVelocity) X(m_fallSpeed) \
+    X(m_yVelocityBeforeSlope) X(m_groundYVelocity) X(m_yVelocityRelated) X(m_wasTeleported) \
+    X(m_fixGravityBug) X(m_reverseSync) MC_RENAMED(X, m_reverseCooldown, m_reverseRelated) \
+    X(m_maybeReverseSpeed) MC_RENAMED(X, m_reverseSyncStep, m_maybeReverseAcceleration) X(m_dashX) \
+    X(m_dashY) X(m_dashAngle) X(m_dashStartTime) X(m_isDashing) X(m_dashRing) X(m_dashFireFrame) \
+    X(m_slopeStartTime) X(m_slopeEndTime) X(m_slopeAngle) X(m_slopeAngleRadians) X(m_slopeRotation) \
+    X(m_slopeSlidingMaybeRotated) MC_SINCE_2209(X, m_slopeCenterOffset) \
+    MC_RENAMED(X, m_slopeIsDownhill, m_slopeFlipGravityRelated) X(m_slopeVelocity) \
+    X(m_currentSlopeYVelocity) MC_RENAMED(X, m_lastSlopeSnapY, m_unk3d0) \
+    MC_RENAMED(X, m_lastSlopeSnapOffset, m_blackOrbRelated) \
+    MC_RENAMED(X, m_lastSlopeSnapAtFarEdge, m_unk3e0) \
+    MC_RENAMED(X, m_lastSlopeSnapAtNearEdge, m_unk3e1) \
+    MC_RENAMED(X, m_slopeResnapped, m_maybeUpsideDownSlope) X(m_isOnSlope) X(m_wasOnSlope) \
+    X(m_isCollidingWithSlope) X(m_collidingWithSlopeId) MC_RENAMED(X, m_noPotentialSlope, m_unk669) \
+    X(m_currentPotentialSlope) X(m_currentSlope) X(m_currentSlope2) X(m_potentialSlopeMap) \
+    X(m_isCurrentSlopeTop) X(m_lastCollisionBottom) X(m_lastCollisionTop) X(m_lastCollisionLeft) \
+    X(m_lastCollisionRight) MC_RENAMED(X, m_prevCollisionBottom, m_unk50C) \
+    MC_RENAMED(X, m_prevCollisionTop, m_unk510) X(m_collidedTopMinY) X(m_collidedBottomMaxY) \
+    X(m_collidedLeftMaxX) X(m_collidedRightMinX) X(m_collidingBetweenSteps) X(m_maybeIsColliding) \
+    X(m_collidedObject) X(m_lastGroundObject) X(m_maybeLastGroundObject) X(m_preLastGroundObject) \
+    X(m_collidingWithLeft) X(m_collidingWithRight) X(m_objectSnappedTo) X(m_snapDistance) \
+    X(m_lastActivatedPortal) X(m_scaleXRelated2) X(m_scaleXRelated3) X(m_scaleXRelated4) \
+    X(m_scaleXRelated5) X(m_isBallRotating) MC_RENAMED(X, m_ballSpinning, m_isBallRotating2) \
+    MC_RENAMED(X, m_ballRollSpeed, m_xVelocityRelated2) X(m_rotationSpeed) X(m_rotateSpeed) \
+    X(m_isRotating) X(m_speedMultiplier) X(m_playerSpeed) X(m_playerSpeedAC) \
+    X(m_accelerationOrSpeed) X(m_isAccelerating) X(m_yStart) X(m_gravity) X(m_gravityMod) \
+    X(m_vehicleSize) X(m_isUpsideDown) X(m_isGoingLeft) X(m_isSideways) X(m_isOnGround) \
+    MC_RENAMED(X, m_touchingGround, m_isOnGround2) MC_RENAMED(X, m_wasTouchingGround, m_isOnGround4) \
+    MC_SINCE_2209(X, m_wasCollidingTopOrBottom) MC_RENAMED(X, m_isRising, m_maybeIsBoosted) \
+    MC_RENAMED(X, m_hasStartedFalling, m_maybeIsFalling) \
+    MC_RENAMED(X, m_landedSinceFlip, m_isOnGround3) \
+    MC_RENAMED(X, m_specialGroundHit, m_maybeSpriteRelated) X(m_groundObjectMaterial) X(m_isOnIce) \
+    X(m_gameModeChangedTime) X(m_lastJumpTime) X(m_lastFlipTime) X(m_lastSpiderFlipTime) \
+    X(m_lastLandTime) MC_RENAMED(X, m_lastGroundXDeltaTime, m_scaleXRelatedTime) X(m_totalTime) \
+    X(m_lastMovedTime) MC_RENAMED(X, m_diagonalYStep, m_yVelocityRelated3) X(m_shipRotation) \
+    X(m_lastPortalPos) X(m_lastGroundedPos) X(m_fallStartY) \
+    MC_RENAMED(X, m_ringJumpedSincePress, m_padRingRelated) \
+    MC_RENAMED(X, m_usedRingThisStep, m_ringJumpRelated) X(m_stateRingJump) X(m_wasJumpBuffered) \
+    X(m_wasRobotJump) X(m_stateJumpBuffered) MC_RENAMED(X, m_statePreJump, m_stateRingJump2) \
+    X(m_touchedRing) X(m_touchedCustomRing) X(m_touchedGravityPortal) \
+    MC_RENAMED(X, m_brokeBlockSincePress, m_maybeTouchedBreakableBlock) X(m_touchedPad) \
+    X(m_hasEverJumped) X(m_hasEverHitRing) X(m_fixRobotJump) X(m_decreaseBoostSlide) X(m_isLocked) \
+    X(m_controlsDisabled) X(m_inputsLocked) X(m_isOutOfBounds) X(m_stateOnGround) X(m_stateBoostX) \
+    X(m_stateBoostY) MC_RENAMED(X, m_stateNoWallPush, m_maybeStateForce2) X(m_stateScale) \
+    X(m_stateNoAutoJump) X(m_stateDartSlide) X(m_stateHitHead) X(m_stateFlipGravity) X(m_stateForce) \
+    X(m_stateForceVector) X(m_affectedByForces) X(m_platformerXVelocity) X(m_holdingRight) \
+    X(m_holdingLeft) X(m_leftPressedFirst) MC_RENAMED(X, m_platformXMove, m_scaleXRelated) \
+    MC_RENAMED(X, m_hasPlatformMomentum, m_maybeHasStopped) \
+    MC_RENAMED(X, m_platformMomentum, m_xVelocityRelated) \
+    MC_RENAMED(X, m_forcedSlopeSlide, m_maybeGoingCorrectSlopeDirection) X(m_isSliding) \
+    MC_RENAMED(X, m_slopeSpeedBonus, m_maybeSlopeForce) \
+    MC_RENAMED(X, m_platformRideTime, m_physDeltaRelated) \
+    MC_RENAMED(X, m_slopeJumpCount, m_maybeSlidingTime) \
+    MC_RENAMED(X, m_slopeJumpResetTime, m_maybeSlidingStartTime) X(m_changedDirectionsTime) \
+    X(m_isMoving) MC_RENAMED(X, m_forcedSlideLeft, m_platformerMovingLeft) \
+    MC_RENAMED(X, m_forcedSlideRight, m_platformerMovingRight) \
+    MC_RENAMED(X, m_lastSlideLeft, m_isSlidingRight) \
+    MC_RENAMED(X, m_slideSlopeAngle, m_maybeChangedDirectionAngle) X(m_jumpBuffered) \
+    X(m_holdingButtons) X(m_touchedRings)
 
 template <class T>
 using Field = std::remove_cvref_t<T>;

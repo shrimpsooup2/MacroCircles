@@ -1,0 +1,19 @@
+name: Build (GD 2.2081)
+
+# The same source for GD 2.2081: Geode v5.11.2 (the last v5, the SDK for 2.2081) and Eclipse
+# 1.9.4 (its last 2.2081 release). The code switches on the SDK's GD version (src/mod/Compat.hpp).
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["**"]
+  pull_request:
+
+jobs:
+  mod:
+    uses: ./.github/workflows/build-mod.yml
+    with:
+      gd: "2.2081"
+      geode: "5.11.2"
+      eclipse: ">=1.9.4"
+      artifact: Build Output (GD 2.2081)
