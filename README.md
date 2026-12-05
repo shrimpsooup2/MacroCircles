@@ -100,6 +100,8 @@ Frames use the bot clock (Eclipse's `m_currentProgress / 2` at 240 TPS). One-pla
 
 If Eclipse is installed, a *Macro Circles* tab has the map popup, *Measure frame windows*, the main toggles, a layout difficulty field, the tablet editor and a link to the settings. Eclipse is optional.
 
+The tab is built from Eclipse's API header, which the Geode CLI puts in `geode-deps/eclipse.eclipse-menu/`: at its root for Eclipse builds for Geode v6, under `include/` for older ones. `src/mod/Eclipse.cpp` looks in both, and CI builds fail if neither is there, so the tab can't drop out of a release unnoticed. Geode's log says whether the tab was added.
+
 If you use *Macro plays the level*, turn Eclipse's own replay off: the mod already plays the macro.
 
 ## Building
