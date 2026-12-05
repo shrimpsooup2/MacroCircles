@@ -78,7 +78,6 @@ void reloadConfig() {
     c.realignNotes = setting<bool>("realign-notes");
     c.measureRealign = setting<bool>("measure-realign");
     c.measureThinSpam = setting<bool>("measure-thin-spam");
-    c.measureSkipDeco = setting<bool>("measure-skip-deco");
 
     c.dim = static_cast<float>(setting<double>("dim"));
     c.showHud = setting<bool>("show-hud");

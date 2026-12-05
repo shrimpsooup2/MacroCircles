@@ -1,7 +1,9 @@
 name: Build (GD 2.2081)
 
 # The same source for GD 2.2081: Geode v5.11.2 (the last v5, the SDK for 2.2081) and Eclipse
-# 1.9.4 (its last 2.2081 release; "<=" so the CLI fetches its headers, not the 2.2091 ones). The code switches on the SDK's GD version (src/mod/Compat.hpp).
+# 1.9.4 (its last 2.2081 release). The build asks for "<=1.9.4" so the CLI fetches 1.9.4's API
+# headers and not 2.2091's, but the loader only takes ">=" ranges, so the packaged mod.json says
+# ">=1.9.4". The code switches on the SDK's GD version (src/mod/Compat.hpp).
 
 on:
   workflow_dispatch:
@@ -16,4 +18,5 @@ jobs:
       gd: "2.2081"
       geode: "5.11.2"
       eclipse: "<=1.9.4"
+      eclipse-ship: ">=1.9.4"
       artifact: Build Output (GD 2.2081)

@@ -240,12 +240,6 @@
             "description": "When measuring, quick taps and let-gos in bot spam (wave, ship) that the run doesn't need are left out of the map: without them the run comes straight back in line. Spam that changes the run stays, as fast as it has to be. Measure again after changing this.",
             "default": true
         },
-        "measure-skip-deco": {
-            "type": "bool",
-            "name": "Skip decoration while measuring",
-            "description": "Leaves out decoration that nothing can move or point at (objects without groups) while measuring, so the level runs faster. It is put back afterwards. Turn it off if a level measures differently than it plays.",
-            "default": true
-        },
         "audio-offset": {
             "type": "int",
             "name": "Offset (ms)",

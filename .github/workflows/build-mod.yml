@@ -16,7 +16,13 @@ on:
         type: string
         default: ""
       eclipse:
-        description: Eclipse Menu version range for that GD version
+        description: Eclipse Menu version range to build against (the CLI fetches its API headers by it)
+        type: string
+        default: ""
+      eclipse-ship:
+        description: >-
+          Eclipse Menu version range written into the packaged mod.json, when the build range is one
+          the loader refuses (it only takes ">=" ranges or "*")
         type: string
         default: ""
       artifact:
@@ -77,6 +83,23 @@ jobs:
     steps:
       - uses: geode-sdk/build-geode-mod/combine@main
         id: build
+      - name: Eclipse version for players
+        if: ${{ inputs.eclipse-ship != '' }}
+        shell: bash
+        env:
+          OUT: ${{ steps.build.outputs.build-output }}
+          ECLIPSE: ${{ inputs.eclipse-ship }}
+        run: |
+          set -euo pipefail
+          tmp=$(mktemp -d)
+          for geode in "$OUT"/*.geode; do
+            geode=$(realpath "$geode")
+            unzip -p "$geode" mod.json \
+              | jq --arg v "$ECLIPSE" '.dependencies["eclipse.eclipse-menu"].version = $v' > "$tmp/mod.json"
+            # replaces that one entry; zip copies the others (zstd) as they are
+            (cd "$tmp" && zip -q "$geode" mod.json)
+            echo "$(basename "$geode"): $(unzip -p "$geode" mod.json | jq -c '.dependencies')"
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ inputs.artifact }}

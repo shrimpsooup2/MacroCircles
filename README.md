@@ -69,8 +69,6 @@ A click's frame window is how many 240 TPS frames it can land on and the run sti
 
 Each click ends up with an early and a late side, the same with the next clicks moved, and for each offset that needed it, how far each of the next clicks moves. In play the hit window has separate early and late sides, and when you hit a note N frames off, the next notes move by the measured amounts (*Move notes after off hits*), so the circles keep matching what the level needs. *Measure how notes move* can be turned off to measure only the windows, in about half the time.
 
-While measuring, decoration that nothing can move or point at (no groups) is taken out of the level, so each frame runs faster, and put back afterwards (*Skip decoration while measuring*).
-
 Every save is checked: the frames right after a load have to match the macro's run. If a save doesn't come back exactly, that click is compared with a replay of its own save instead; if that doesn't replay the same way either, only survival counts. If saves with buttons held keep failing, it goes back to saving only where nothing is held. The log lists how each part went.
 
 Presses and releases are both measured. Measured windows are saved per level and macro in the mod's save folder (`windows/*.mcw`) and come back automatically with the same macro. They are used like loaded files.
@@ -108,7 +106,7 @@ If you use *Macro plays the level*, turn Eclipse's own replay off: the mod alrea
 
 CI (`.github/workflows/build.yml`) builds every platform with `geode-sdk/build-geode-mod` and runs the core tests. Its artifact, *Build Output*, is the mod for GD 2.2091.
 
-`.github/workflows/build-2081.yml` builds the same source for GD 2.2081: it sets mod.json to Geode v5.11.2 (the last SDK for 2.2081), GD 2.2081 and Eclipse up to 1.9.4 (the last for 2.2081, so the CLI takes its API headers and not 2.2091's), and uploads *Build Output (GD 2.2081)*. `src/mod/Compat.hpp` switches on the SDK's GD version for the few differences: `PlayLayer::init`'s extra argument, v5's paths and text inputs, and player fields that the 2.2081 bindings still call by placeholder names (`m_unk50C` for `m_prevCollisionBottom`...). Two player fields are new in 2.209 and have no 2.2081 counterpart, and one (`m_collidingBetweenSteps`) is only on Android and iOS in 2.2081. On iOS the 2.2081 bindings leave out the `#import` of FMOD's and kazmath's headers that 2.2091's have, so `CMakeLists.txt` includes them into Geode's bindings target for that build.
+`.github/workflows/build-2081.yml` builds the same source for GD 2.2081: it sets mod.json to Geode v5.11.2 (the last SDK for 2.2081), GD 2.2081 and Eclipse up to 1.9.4 (the last for 2.2081, so the CLI takes its API headers and not 2.2091's), and uploads *Build Output (GD 2.2081)*. The loader refuses a "<=" range in a dependency, so the packaged mod.json gets ">=1.9.4" after the build. `src/mod/Compat.hpp` switches on the SDK's GD version for the few differences: `PlayLayer::init`'s extra argument, v5's paths and text inputs, and player fields that the 2.2081 bindings still call by placeholder names (`m_unk50C` for `m_prevCollisionBottom`...). Two player fields are new in 2.209 and have no 2.2081 counterpart, and one (`m_collidingBetweenSteps`) is only on Android and iOS in 2.2081. On iOS the 2.2081 bindings leave out the `#import` of FMOD's and kazmath's headers that 2.2091's have, so `CMakeLists.txt` includes them into Geode's bindings target for that build.
 
 Locally, with the Geode SDK and CLI installed:
 

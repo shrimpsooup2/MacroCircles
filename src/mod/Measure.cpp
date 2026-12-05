@@ -464,7 +464,6 @@ struct Run {
     int clicks = 0;
     bool wasMuted = false;
     bool muted = false;
-    std::vector<Ref<GameObject>> deco;   // left out of the level's sections while measuring
     // cover
     Ref<CCLayerColor> cover;
     CCLabelBMFont* detail = nullptr;
@@ -556,29 +555,6 @@ void updateCover(Run& run) {
     }
 }
 
-/// Decoration with no groups: no trigger can move it or point at it, and it never touches the player,
-/// so taking it out of the level's sections can't change the run. GD's per-update passes over the
-/// objects near the player (visibility, colours, animations, collision lists) then skip it, and those
-/// run on every physics step while measuring.
-size_t skipDecoration(Run& run) {
-    auto layer = run.layer;
-    if (!layer || !layer->m_objects) return 0;
-    for (auto obj : CCArrayExt<GameObject*>(layer->m_objects)) {
-        if (!obj || obj->m_objectType != GameObjectType::Decoration) continue;
-        if (obj->m_groupCount > 0 || obj->m_hasGroupParent) continue;
-        layer->removeObjectFromSection(obj);
-        run.deco.emplace_back(obj);
-    }
-    return run.deco.size();
-}
-
-void putDecorationBack(Run& run) {
-    if (run.layer && PlayLayer::get() == run.layer) {
-        for (auto& obj : run.deco) run.layer->addToSection(obj);
-    }
-    run.deco.clear();
-}
-
 /// Put the level back the way the player had it. `restart`: start a normal attempt.
 void restore(Run& run, bool restart) {
     auto layer = run.layer;
@@ -587,7 +563,6 @@ void restore(Run& run, bool restart) {
         run.cover->removeFromParent();
         run.cover = nullptr;
     }
-    putDecorationBack(run);
     if (!layer || PlayLayer::get() != layer) return;
     run.driver.clearSlots();
     layer->removeAllCheckpoints();
@@ -757,9 +732,6 @@ bool Measurer::start(std::string& error) {
     mute(r);
     showCover(r);
     layer->setVisible(false);   // behind the cover anyway: don't spend time drawing it
-    if (config().measureSkipDeco) {
-        log::info("measure: left out {} decoration objects", skipDecoration(r));
-    }
 
     // practice mode, from the start: resetLevel then goes back to our checkpoint
     layer->togglePracticeMode(true);
