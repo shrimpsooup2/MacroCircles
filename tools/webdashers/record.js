@@ -19,6 +19,12 @@ const { openLevel } = require('./common');
   const end = await page.evaluate(m => H.replay(m, 1e9).end, inputs);
   console.log('run ends at frame', end[0], end[1] ? '(dies)' : end[2] ? '(level complete)' : '');
   if (out === 'check') { await browser.close(); return; }
+  if (end[2]) {
+    // completing the level put up its end panel, and a restart leaves it there: load the level afresh
+    await page.evaluate(n => H.loadLevel(n), +level);
+    await page.waitForFunction(() => H.playing(), null, { timeout: 60000 });
+    await page.evaluate(() => { H.takeOver(); H.full = false; });
+  }
   // stop drawing a little before the run's own end (no death on screen)
   const stop = +(opt('--stop') || (end[1] ? end[0] - 6 : end[0]));
   await page.evaluate(() => {
